@@ -1,3 +1,4 @@
+import { persistOperatorScreenshot, requireDurableReviewEvidence } from "./privateRunEvidence.js";
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
 import { selectAndVerifyGreaterAngliaAddress, verifyGreaterAngliaReviewAddress } from "./greaterAngliaAddressVerification.js";
@@ -160,7 +161,7 @@ function normaliseDateForInput(value) {
 function createRunContext({ mappedSubmission = null, finalSubmitEnabled = false } = {}) {
   return {
     runId: createSafeRunId(),
-    executorVersion: "greater-anglia-end-to-end-3.6-human-verification",
+    executorVersion: "greater-anglia-end-to-end-3.7-beta-evidence",
     operator: "Greater Anglia",
     operatorKey: "greater_anglia",
     claimId: mappedSubmission?.claim?.id || null,
@@ -245,6 +246,11 @@ async function captureScreenshot(page, runContext, name) {
       capturedAt: new Date().toISOString(),
     };
 
+    try {
+      screenshotRecord.storage = await persistOperatorScreenshot({filePath,claimId:runContext.claimId,runId:runContext.runId,name:safeName});
+    } catch {
+      addWarning(runContext,"Private evidence storage is unavailable. Live submission will remain paused.");
+    }
     runContext.screenshots.push(screenshotRecord);
     addLog(runContext, "Screenshot saved.", screenshotRecord);
 
@@ -7386,6 +7392,23 @@ async function clickFinalSubmitSafely(page, runContext) {
 
   // Persist intent before the only irreversible action. A click may succeed
   // even if its response is interrupted by navigation. Never retry this action.
+  // Revocation and the job fence are checked after the final DOM read.
+  // Neither ongoing permission nor this callback replaces the existing
+  // single-use approval, global switch, declaration or CAPTCHA checks.
+  if (typeof runContext.verifyExecutionPermit !== "function") {
+    throw createPortalBlocker(runContext,"This live claim has no current execution permit.",{code:"execution_permit_required"});
+  }
+  try {
+    await runContext.verifyExecutionPermit();
+    await requireDurableReviewEvidence(runContext);
+    const currentBoundary=await inspectFinalSubmitBoundary(page);
+    requireGreaterAngliaHumanVerificationAbsent(runContext,currentBoundary);
+    if(!currentBoundary.readyForClick||!currentBoundary.finalReviewVisible||!currentBoundary.fraudWarningVisible)throw new Error("Final review changed.");
+    await runContext.verifyExecutionPermit({recordIntent:true,runId:runContext.runId});
+  } catch (error) {
+    if (["operator_human_verification_required","final_submit_result_uncertain"].includes(error.code)) throw error;
+    throw createPortalBlocker(runContext,"Claim permission or durable evidence could not be verified. Submission remains paused.",{code:"execution_permit_required"});
+  }
   runContext.finalSubmitAttempted = true;
   runContext.finalSubmitOutcome = "unknown";
   setCheckpoint(runContext, "final_submit_attempted");
@@ -7416,11 +7439,14 @@ async function runGreaterAngliaPlaywrightSubmission({
   portalSubmissionPlan,
   mappedSubmission,
   finalSubmitEnabled = false,
+  verifyExecutionPermit = null,
 } = {}) {
   const runContext = createRunContext({
     mappedSubmission,
     finalSubmitEnabled,
   });
+
+  Object.defineProperty(runContext,"verifyExecutionPermit",{value:verifyExecutionPermit,enumerable:false});
 
   if (!portalSubmissionPlan) {
     completeRunContext(runContext);

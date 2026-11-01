@@ -56,7 +56,7 @@ try {
     addStep: (ctx, name, details) => ctx.steps.push({ name, ...details }),
     setCheckpoint: (ctx, checkpoint) => { ctx.checkpoint = checkpoint; },
     getFinalSubmissionGateFailures: () => [], hasPassengerTravelConfirmation: () => true,
-    verifyFinalReviewAddress: async () => {},
+    verifyFinalReviewAddress: async () => {}, requireDurableReviewEvidence: async () => {},
   };
   function actual(name) {
     const start = new RegExp(`^(?:async )?function ${name}\\(`, "m").exec(source);
@@ -68,7 +68,7 @@ try {
   deps.requireGreaterAngliaHumanVerificationAbsent = actual("requireGreaterAngliaHumanVerificationAbsent");
   const prepare = actual("prepareConfirmationStep"), submit = actual("clickFinalSubmitSafely");
   const plan = { confirmationStep: { customerDeclarationRequired: true, fraudWarningMustBeShownBeforeSubmit: true } };
-  const context = enabled => ({ finalSubmitEnabled: enabled, steps: [] });
+  const context = enabled => ({ finalSubmitEnabled: enabled, steps: [], verifyExecutionPermit: async () => {} });
   const counts = () => page.evaluate(() => ({ submit: window.submitClicks, captcha: window.captchaInteractions, tokenReads: window.tokenReads }));
   async function test(name, run) {
     try { await page.goto(origin, { waitUntil: "domcontentloaded" }); await run(); passed++; }

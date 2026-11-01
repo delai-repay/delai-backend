@@ -161,6 +161,7 @@ try {
 
   const source = (await readFile(new URL("../src/operators/greaterAngliaPlaywrightExecutor.js", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
   const deps = {
+    requireDurableReviewEvidence: async()=>true,
     readGreaterAngliaPortalPage, selectGreaterAngliaCustomerDeclaration, verifyGreaterAngliaCustomerDeclaration,
     createPortalBlocker: (_ctx, message, details) => Object.assign(new Error(message), { code: details.code }),
     addStep: (ctx, name, details) => ctx.steps.push({ name, ...details }),
@@ -178,7 +179,7 @@ try {
   deps.inspectFinalSubmitBoundary = actual("inspectFinalSubmitBoundary");
   const prepare = actual("prepareConfirmationStep"), submit = actual("clickFinalSubmitSafely"), reference = actual("extractOperatorReference");
   const plan = { confirmationStep: { customerDeclarationRequired: true, fraudWarningMustBeShownBeforeSubmit: true } };
-  const runContext = enabled => ({ finalSubmitEnabled: enabled, steps: [] });
+  const runContext = enabled => ({ verifyExecutionPermit:async()=>true, finalSubmitEnabled: enabled, steps: [] });
   await test("production final-review path selects a checkbox without submitting", async () => {
     await page.setContent(fixture()); const ctx = runContext(true);
     const result = await prepare(page, ctx, plan, {}, true);

@@ -1,4 +1,9 @@
 import express from "express";
+import * as crypto from "node:crypto";
+import { createBetaService, installBetaRoutes } from "./beta/betaService.js";
+import { claimLifecycle, hasVerifiedPayment } from "./shared/betaPolicy.js";
+import { verifiedOutcome, requireVerifiedClaimPayment } from "./claims/claimEvidence.js";
+import { runFencedJob, requestCurrentJobReschedule, requireCurrentLease } from "./automation/leaseRunner.js";
 import { buildSubmissionSnapshotHash } from "./operators/submissionSnapshot.js";
 import { createClaimFinalReviewHandlers, FINAL_SUBMISSION_ACKNOWLEDGEMENT } from "./operators/claimFinalReview.js";
 import cors from "cors";
@@ -30,7 +35,7 @@ import {
   storeGoCardlessWebhookEvents,
 } from "./payments/paymentAutomation.js";
 import { verifySignedWebhook } from "./payments/paymentCrypto.js";
-import { getFeeLedgerSummary } from "./payments/feeLedgerService.js";
+import { getFeeLedgerSummary, findOrAccrueClaimFee } from "./payments/feeLedgerService.js";
 import {
   buildSafeClaimResponse,
   buildSafeSubmissionResponse,
@@ -79,6 +84,22 @@ import {
 dotenv.config();
 
 const app = express();
+const betaService = createBetaService({supabase:supabaseAdmin,getPaymentProfileSummary,getAllOperators,queueAutomationJob});
+async function requireBetaParticipant(req,res,next) {
+ try { await betaService.activeMember(req.authUser.id); return next(); }
+ catch(error) { return res.status(error.status || 503).json({success:false,error:error.message}); }
+}
+async function requireSafeBetaSubmission(req,res,next) {
+ try {
+  await betaService.activeMember(req.authUser.id);
+  if(req.body?.claim_id) {
+   const claim=await betaService.ownClaim(req.authUser.id,req.body.claim_id);
+   if(claimLifecycle(claim)==="submission_uncertain") return res.status(409).json({success:false,blocked:true,customer_status:"submission_uncertain",error:"Delai needs to confirm whether the operator received this claim. Do not submit it again."});
+   await betaService.assertExecution(claim);
+  }
+  return next();
+ } catch(error) { return res.status(error.status || 503).json({success:false,error:error.message}); }
+}
 
 app.set("trust proxy", 1);
 app.use(helmet());
@@ -86,7 +107,7 @@ app.use(
   express.json({
     limit: "128kb",
     verify: (req, _res, buffer) => {
-      if (req.originalUrl === "/payments/webhooks/gocardless") {
+      if (req.originalUrl === "/payments/webhooks/gocardless" || req.originalUrl === "/integrations/operator-events") {
         req.rawBody = Buffer.from(buffer);
       }
     },
@@ -112,7 +133,7 @@ app.use(
       }
     },
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization", "x-cron-secret"],
+    allowedHeaders: ["Content-Type", "Authorization", "x-cron-secret", "x-file-type"],
   })
 );
 
@@ -142,7 +163,16 @@ const confirmationLinkRateLimiter = createRateLimiter({
   keyPrefix: "confirmation-link",
 });
 
+app.use((req,res,next)=>{if(req.headers.authorization)res.setHeader("Cache-Control","no-store");next();});
 app.use(apiRateLimiter);
+installBetaRoutes(app,{service:betaService,requireAuthenticatedUser,requireAutomationSecret,rateLimit:claimMutationRateLimiter,earlyLimit:earlyAccessRateLimiter,getAllOperators});
+app.get("/automation-runs/:id",requireAutomationSecret,async(req,res)=>{
+ res.setHeader("Cache-Control","no-store");
+ if(!/^[0-9a-f-]{36}$/i.test(req.params.id))return res.status(400).json({success:false,error:"Invalid run ID."});
+ const {data,error}=await supabaseAdmin.from("beta_automation_runs").select("id,status,started_at,completed_at,summary").eq("id",req.params.id).maybeSingle();
+ if(error||!data)return res.status(404).json({success:false,error:"Run not found."});
+ return res.json({success:true,run:data});
+});
 
 const FINAL_CLAIM_OUTCOMES = ["paid", "rejected", "needs_follow_up"];
 
@@ -419,109 +449,13 @@ function getOperatorClaimGuidance(operatorName) {
 }
 
 function detectClaimOutcomeFromText(claim) {
-  const textToCheck = [
-    claim.operator_response,
-    claim.outcome_notes,
-    claim.operator_reference,
-  ]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase();
-
-  if (!textToCheck) {
-    return "still_waiting";
-  }
-
-  if (
-    textToCheck.includes("more information") ||
-    textToCheck.includes("additional information") ||
-    textToCheck.includes("follow up") ||
-    textToCheck.includes("follow-up") ||
-    textToCheck.includes("evidence") ||
-    textToCheck.includes("provide proof") ||
-    textToCheck.includes("proof of travel") ||
-    textToCheck.includes("need proof") ||
-    textToCheck.includes("need evidence") ||
-    textToCheck.includes("please provide") ||
-    textToCheck.includes("further information") ||
-    textToCheck.includes("further evidence")
-  ) {
-    return "needs_follow_up";
-  }
-
-  if (
-    textToCheck.includes("rejected") ||
-    textToCheck.includes("declined") ||
-    textToCheck.includes("not eligible") ||
-    textToCheck.includes("unsuccessful") ||
-    textToCheck.includes("refused") ||
-    textToCheck.includes("cannot be paid") ||
-    textToCheck.includes("cannot pay") ||
-    textToCheck.includes("not valid") ||
-    textToCheck.includes("invalid claim")
-  ) {
-    return "rejected";
-  }
-
-  if (
-    textToCheck.includes("paid") ||
-    textToCheck.includes("payment") ||
-    textToCheck.includes("approved") ||
-    textToCheck.includes("compensation paid") ||
-    textToCheck.includes("claim successful") ||
-    textToCheck.includes("successful claim") ||
-    textToCheck.includes("refund issued") ||
-    textToCheck.includes("compensation has been issued")
-  ) {
-    return "paid";
-  }
-
-  return "still_waiting";
+  return verifiedOutcome(claim);
 }
 
 function extractCompensationAmountFromText(claim) {
-  const textToCheck = [claim.operator_response, claim.outcome_notes]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase();
-
-  if (!textToCheck) {
-    return null;
-  }
-
-  const matches = [];
-
-  const poundMatches = textToCheck.matchAll(/£\s*(\d+(?:\.\d{1,2})?)/g);
-
-  for (const match of poundMatches) {
-    matches.push(Number(match[1]));
-  }
-
-  const gbpMatches = textToCheck.matchAll(/gbp\s*(\d+(?:\.\d{1,2})?)/g);
-
-  for (const match of gbpMatches) {
-    matches.push(Number(match[1]));
-  }
-
-  const amountMatches = textToCheck.matchAll(
-    /(?:compensation|payment|refund|paid|approved)\D{0,20}(\d+(?:\.\d{1,2})?)/g
-  );
-
-  for (const match of amountMatches) {
-    matches.push(Number(match[1]));
-  }
-
-  const cleanMatches = matches.filter(
-    (value) => !Number.isNaN(value) && value > 0 && value < 10000
-  );
-
-  if (cleanMatches.length === 0) {
-    return null;
-  }
-
-  return Math.max(...cleanMatches);
+  // Legacy name retained for callers; text never proves a payment or amount.
+  return hasVerifiedPayment(claim) ? Number(claim.compensation_amount) : null;
 }
-
 
 function normaliseSubmissionIssueText(issue) {
   if (!issue) {
@@ -2246,11 +2180,16 @@ async function processClaimSubmitJob(job) {
     };
   }
 
+  if (claimLifecycle(claim) === "submission_uncertain") {
+    return {success:true,blocked:true,code:"submission_uncertain",message:"Check the operator receipt before another submission. The existing attempt remains held."};
+  }
   if (claim.status !== "prepared" && claim.status !== "ready_to_submit") {
     throw new Error(
       `Claim is not ready for submission. Current status: ${claim.status}.`
     );
   }
+
+  await betaService.assertExecution(claim,job);
 
   const { data: detectedDelay, error: delayError } = await withTimeout(
     supabaseAdmin
@@ -2440,6 +2379,8 @@ if (!submissionValidation.readyForSubmission) {
     // pilot switch is active. With the switch off, dry runs remain possible
     // and an approval cannot be spent accidentally.
     if (isGreaterAngliaFinalSubmitEnabled()) {
+      await betaService.assertExecution(claim,job);
+      await requireCurrentLease();
       const submissionHash = buildSubmissionSnapshotHash({
         claim,
         detectedDelay,
@@ -2456,6 +2397,11 @@ if (!submissionValidation.readyForSubmission) {
     }
   }
 
+  finalSubmitAuthorization.verifyExecutionPermit = async (options = {}) => {
+    await betaService.assertExecution(claim,job);
+    await requireCurrentLease();
+    if(options.recordIntent)await betaService.recordSubmitIntent(claim,job,options.runId);
+  };
   try {
     submissionResult = await submitClaimThroughOperatorAdapter({
       claim,
@@ -2577,6 +2523,9 @@ async function queueAutomationJob({
   runAfter = null,
   force = false,
 }) {
+  if (force && requestCurrentJobReschedule({userId,claimId,jobType,runAfter})) {
+    return {skipped:true,rescheduled:true,reason:"current_job_rescheduled"};
+  }
   if (!userId) {
     throw new Error("Missing userId for automation job.");
   }
@@ -2887,140 +2836,15 @@ async function processClaimCheckOutcomeJob(job) {
 }
 
 async function processClaimCheckPaymentJob(job) {
-  const { data: claim, error: claimError } = await withTimeout(
-    supabaseAdmin
-      .from("claims")
-      .select("*")
-      .eq("id", job.claim_id)
-      .eq("user_id", job.user_id)
-      .maybeSingle(),
-    10000,
-    "Automation payment claim lookup"
-  );
-
-  if (claimError) {
-    throw claimError;
-  }
-
-  if (!claim) {
-    return {
-      success: true,
-      message: "Claim no longer exists.",
-    };
-  }
-
-  if (claim.outcome !== "paid") {
-    return {
-      success: true,
-      message: "Claim has not been paid, so payment checking is not needed.",
-    };
-  }
-
-  if (claim.compensation_amount) {
-    if (claim.payment_status === "fee_due") {
-      await queueAutomationJob({
-        userId: claim.user_id,
-        claimId: claim.id,
-        jobType: "claim_collect_fee",
-      });
-    }
-
-    return {
-      success: true,
-      message: "Payment already recorded.",
-      compensation_amount: claim.compensation_amount,
-      payment_status: claim.payment_status,
-    };
-  }
-
-  const extractedAmount = extractCompensationAmountFromText(claim);
-
-  if (!extractedAmount) {
-    await queueAutomationJob({
-      userId: claim.user_id,
-      claimId: claim.id,
-      jobType: "claim_check_payment",
-      runAfter: getFutureIsoDate({ hours: 24 }),
-      force: true,
-    });
-
-    return {
-      success: true,
-      message:
-        "Claim is paid, but no compensation amount was detected yet. Queued another payment check.",
-    };
-  }
-
-  const payment = calculateClaimPayment({
-    compensationAmount: extractedAmount,
-    feePercentage: 10,
-  });
-
-  const now = new Date().toISOString();
-
-  const { data: updatedClaim, error: updateError } = await withTimeout(
-    supabaseAdmin
-      .from("claims")
-      .update({
-        compensation_amount: payment.compensationAmount,
-        fee_percentage: payment.feePercentage,
-        delai_fee_amount: payment.delaiFeeAmount,
-        user_payout_amount: payment.userPayoutAmount,
-        payment_status: "fee_due",
-        payment_recorded_at: now,
-      })
-      .eq("id", claim.id)
-      .eq("user_id", claim.user_id)
-      .select("*")
-      .single(),
-    10000,
-    "Automation payment update"
-  );
-
-  if (updateError) {
-    throw updateError;
-  }
-
-  let paymentNotification = null;
-
-  try {
-    paymentNotification = await createClaimNotification({
-      userId: claim.user_id,
-      claimId: claim.id,
-      type: "claim_payment_recorded",
-      title: "Payment recorded",
-      message: `A compensation payment of £${payment.compensationAmount.toFixed(
-        2
-      )} has been recorded. Delai's success fee is £${payment.delaiFeeAmount.toFixed(
-        2
-      )}, and you keep £${payment.userPayoutAmount.toFixed(2)}.`,
-    });
-  } catch (notificationError) {
-    console.error(
-      "Automation payment notification failed, but payment was recorded:",
-      notificationError
-    );
-
-    paymentNotification = {
-      skipped: true,
-      reason: "notification_failed",
-      error: notificationError.message,
-    };
-  }
-
-  await queueAutomationJob({
-    userId: claim.user_id,
-    claimId: claim.id,
-    jobType: "claim_collect_fee",
-  });
-
-  return {
-    success: true,
-    message: "Payment amount detected and recorded.",
-    payment,
-    notification: paymentNotification,
-    claim: updatedClaim,
-  };
+  const {data:claim,error}=await withTimeout(supabaseAdmin.from("claims").select("*").eq("id",job.claim_id).eq("user_id",job.user_id).maybeSingle(),10000,"Verified compensation lookup");
+  if(error)throw error;
+  if(!claim)return {success:true,message:"Claim no longer exists."};
+  if(!await requireVerifiedClaimPayment(supabaseAdmin,claim))return {success:true,blocked:true,code:"payment_evidence_required",message:"Compensation has not been independently verified. No success fee was accrued."};
+  let entry;
+  try { entry=await findOrAccrueClaimFee(claim); }
+  catch(error) { if(error.code==="fee_entry_reconciliation_required")return {success:true,blocked:true,code:error.code,message:error.message};throw error; }
+  if(!["confirmed","paid_out"].includes(entry.status))await queueAutomationJob({userId:claim.user_id,claimId:claim.id,jobType:"claim_collect_fee"});
+  return {success:true,verified:true,message:"Verified compensation is recorded.",compensation_amount:claim.compensation_amount};
 }
 
 async function processClaimCollectFeeJob(job) {
@@ -3062,6 +2886,9 @@ async function processClaimCollectFeeJob(job) {
     };
   }
 
+  if (!await requireVerifiedClaimPayment(supabaseAdmin,claim)) {
+    return {success:true,blocked:true,code:"payment_evidence_required",message:"Payment verification is required before any success fee can be collected."};
+  }
   const collectionResult = await collectFeeForClaim(claim);
 
   if (
@@ -3115,95 +2942,28 @@ async function processAutomationJob(job) {
 }
 
 async function processAutomationJobs({ limit = 20 }) {
-  const safeLimit = getSafeLimit(limit, 20, 100);
-
-  const paymentProviderEvents = await processPendingPaymentProviderEvents({
-    limit: safeLimit,
-  });
-  const queuedFeeCollections = await queueReadyFeeCollectionJobs({
-    limit: safeLimit,
-  });
-
-  const queuedSubmittedClaims = await queueSubmittedClaimOutcomeJobs({
-    limit: safeLimit,
-  });
-
-  const workerId = `${process.env.RENDER_INSTANCE_ID || "local"}:${process.pid}`;
-  const { data: jobs, error: jobsError } = await withTimeout(
-    supabaseAdmin.rpc("lease_automation_jobs", {
-      p_limit: safeLimit,
-      p_worker_id: workerId,
-      p_lease_seconds: Number(process.env.AUTOMATION_JOB_LEASE_SECONDS || 300),
-    }),
-    15000,
-    "Atomic automation job lease"
-  );
-
-  if (jobsError) {
-    throw jobsError;
+  const safeLimit=getSafeLimit(limit,20,100);
+  // Read-only schema check before any lease is taken.
+  const schema=await supabaseAdmin.rpc("beta_job_lease_valid",{p_job_id:"00000000-0000-0000-0000-000000000000",p_worker_id:"schema-check",p_token:"00000000-0000-0000-0000-000000000000"});
+  if(schema.error)throw new Error("Apply the beta readiness migration before running automation.");
+  const paymentProviderEvents=await processPendingPaymentProviderEvents({limit:safeLimit});
+  const queuedFeeCollections=await queueReadyFeeCollectionJobs({limit:safeLimit});
+  const queuedSubmittedClaims=await queueSubmittedClaimOutcomeJobs({limit:safeLimit});
+  const workerId=(process.env.RENDER_INSTANCE_ID || "local")+":"+process.pid+":"+crypto.randomUUID();
+  const results=[];
+  const leaseSeconds=300;
+  const deadline=Date.now()+120000;
+  for(let n=0;n<safeLimit && Date.now()<deadline;n++) {
+    const {data:jobs,error}=await withTimeout(supabaseAdmin.rpc("lease_automation_jobs",{p_limit:1,p_worker_id:workerId,p_lease_seconds:leaseSeconds}),15000,"Lease one automation job");
+    if(error)throw error;
+    const job=jobs?.[0];if(!job)break;
+    const run=await runFencedJob({supabase:supabaseAdmin,job,processJob:processAutomationJob,leaseSeconds,retryLimit:AUTOMATION_RETRY_LIMIT});
+    results.push({job_id:job.id,job_type:job.job_type,claim_id:job.claim_id,...run});
+    if(run.lease_lost)break;
   }
-
-  const results = [];
-  let completedCount = 0;
-  let blockedCount = 0;
-  let failedCount = 0;
-
-  for (const job of jobs || []) {
-    try {
-      const processingJob = job;
-      const result = await processAutomationJob(processingJob);
-
-      if (result?.blocked) {
-        await blockAutomationJob(
-          processingJob.id,
-          result.message || "Operator integration is not connected."
-        );
-
-        blockedCount += 1;
-      } else {
-        await completeAutomationJob(processingJob.id);
-        completedCount += 1;
-      }
-
-      results.push({
-        job_id: processingJob.id,
-        job_type: processingJob.job_type,
-        claim_id: processingJob.claim_id,
-        success: true,
-        result,
-      });
-    } catch (jobError) {
-      console.error("Automation job failed:", {
-        job_id: job.id,
-        job_type: job.job_type,
-        error: jobError.message,
-      });
-
-      await failAutomationJob(job, jobError);
-
-      failedCount += 1;
-
-      results.push({
-        job_id: job.id,
-        job_type: job.job_type,
-        claim_id: job.claim_id,
-        success: false,
-        error: jobError.message,
-      });
-    }
-  }
-
-  return {
-    success: true,
-    payment_provider_events: paymentProviderEvents,
-    queued_fee_collections: queuedFeeCollections,
-    queued_submitted_claims: queuedSubmittedClaims,
-    processed_count: jobs?.length || 0,
-    completed_count: completedCount,
-    blocked_count: blockedCount,
-    failed_count: failedCount,
-    results,
-  };
+  return {success:true,payment_provider_events:paymentProviderEvents,queued_fee_collections:queuedFeeCollections,queued_submitted_claims:queuedSubmittedClaims,
+    processed_count:results.length,completed_count:results.filter(r=>r.status==="completed"||r.status==="retry"&&r.success).length,
+    blocked_count:results.filter(r=>r.status==="blocked"||r.lease_lost).length,failed_count:results.filter(r=>!r.success).length,results};
 }
 
 app.get("/health", (req, res) => {
@@ -3279,7 +3039,7 @@ app.get("/supabase-health", requireAutomationSecret, async (req, res) => {
 
 app.get("/detect-delays-test", requireAutomationSecret, async (req, res) => {
   try {
-    const { data: commutes, error: commuteError } = await withTimeout(
+    const { data: savedCommutes, error: commuteError } = await withTimeout(
       supabaseAdmin.from("commutes").select("*"),
       10000,
       "Delay detection test commute lookup"
@@ -4169,7 +3929,7 @@ async function closeSiblingCandidatesAfterConfirmation(detectedDelay) {
 
 async function handleDetectDelays(req, res) {
   try {
-    const { data: commutes, error: commuteError } = await withTimeout(
+    const { data: savedCommutes, error: commuteError } = await withTimeout(
       supabaseAdmin.from("commutes").select("*"),
       10000,
       "Delay detection commute lookup"
@@ -4178,6 +3938,7 @@ async function handleDetectDelays(req, res) {
     if (commuteError) {
       throw commuteError;
     }
+    const commutes=(savedCommutes||[]).filter(c=>!res.locals?.betaCommuteIds||res.locals.betaCommuteIds.has(c.id));
 
     if (!commutes || commutes.length === 0) {
       return res.json({
@@ -4581,10 +4342,11 @@ app.post("/monitor-commutes", requireAutomationSecret, async (req, res) => {
       supabaseAdmin.from("commutes").select("*"), 10000, "Commute monitoring lookup"
     );
     if (error) throw error;
+    const availableCommutes=(commutes || []).filter(c=>c.monitoring_paused!==true&&(!res.locals?.betaCommuteIds||res.locals.betaCommuteIds.has(c.id)));
     const todayDay = new Date().toLocaleDateString("en-GB", { timeZone: "Europe/London", weekday: "long" });
     const routes = new Map();
     const skippedCommutes = [];
-    for (const commute of commutes || []) {
+    for (const commute of availableCommutes) {
       if (!Array.isArray(commute.travel_days) || !commute.travel_days.includes(todayDay)) continue;
       for (const direction of ["outbound", "return"]) {
         const travelWindow = direction === "outbound" ? commute.outbound_time : commute.return_time;
@@ -5388,7 +5150,7 @@ app.post("/validate-claim-submission", requireAuthenticatedUser, claimMutationRa
 });
 
 
-app.post("/submit-claim-with-delai", requireAuthenticatedUser, claimMutationRateLimiter, requireClaimId, async (req, res) => {
+app.post("/submit-claim-with-delai", requireAuthenticatedUser, requireSafeBetaSubmission, claimMutationRateLimiter, requireClaimId, async (req, res) => {
   try {
     const { claim_id } = req.body || {};
     const user_id = req.authUser.id;
@@ -5702,7 +5464,7 @@ app.post("/submit-claim-with-delai", requireAuthenticatedUser, claimMutationRate
   }
 });
 
-app.post("/mark-claim-ready", requireAuthenticatedUser, claimMutationRateLimiter, requireClaimId, async (req, res) => {
+app.post("/mark-claim-ready", requireAuthenticatedUser, requireSafeBetaSubmission, claimMutationRateLimiter, requireClaimId, async (req, res) => {
   try {
     const { user_id, claim_id } = req.body;
 
@@ -6076,6 +5838,7 @@ app.post(
 app.post(
   "/respond-delay-confirmation",
   requireAuthenticatedUser,
+  requireBetaParticipant,
   claimMutationRateLimiter,
   handleDelayConfirmationResponse
 );
@@ -6103,6 +5866,7 @@ app.post(
 app.post(
   "/approve-claim-final-submit",
   requireAuthenticatedUser,
+  requireSafeBetaSubmission,
   claimMutationRateLimiter,
   requireClaimId,
   async (req, res) => {
@@ -6126,450 +5890,24 @@ app.post(
   reviewedClaimHandlers.revoke
 );
 
-app.post("/mark-claim-submitted", requireAuthenticatedUser, claimMutationRateLimiter, requireClaimId, async (req, res) => {
-  try {
-    const { user_id, claim_id } = req.body;
-
-    if (!user_id || !claim_id) {
-      return res.status(400).json({
-        success: false,
-        error: "Missing user_id or claim_id",
-      });
-    }
-
-    const { data: claim, error: claimError } = await withTimeout(
-      supabaseAdmin
-        .from("claims")
-        .select("*")
-        .eq("id", claim_id)
-        .eq("user_id", user_id)
-        .maybeSingle(),
-      10000,
-      "Mark claim submitted lookup"
-    );
-
-    if (claimError) {
-      throw claimError;
-    }
-
-    if (!claim) {
-      return res.status(404).json({
-        success: false,
-        error: "Claim not found",
-      });
-    }
-
-    if (claim.status === "submitted") {
-      return res.json({
-        success: true,
-        claim,
-        message:
-          "This claim has already been submitted. Delai will continue tracking it automatically.",
-      });
-    }
-
-    if (claim.status !== "ready_to_submit") {
-      return res.status(400).json({
-        success: false,
-        error:
-          "Claim must be ready to submit before Delai can submit it automatically.",
-        current_status: claim.status,
-      });
-    }
-
-    const submissionResult = await processClaimSubmitJob({
-      id: `manual-submit-${claim_id}`,
-      user_id,
-      claim_id,
-      job_type: "claim_submit",
-    });
-
-    const { data: latestClaim, error: latestClaimError } = await withTimeout(
-      supabaseAdmin
-        .from("claims")
-        .select("*")
-        .eq("id", claim_id)
-        .eq("user_id", user_id)
-        .maybeSingle(),
-      10000,
-      "Mark claim submitted latest claim lookup"
-    );
-
-    if (latestClaimError) {
-      throw latestClaimError;
-    }
-
-    return res.json({
-      success: true,
-      blocked: submissionResult.blocked === true,
-      message:
-        submissionResult.message ||
-        "Delai has started the claim submission process.",
-      claim: buildSafeClaimResponse(
-        submissionResult.claim || latestClaim || claim
-      ),
-      submission: buildSafeSubmissionResponse(submissionResult),
-      automation_job: submissionResult.next_job || null,
-    });
-  } catch (error) {
-    console.error("Mark claim submitted error:", error);
-
-    res.status(500).json({
-      success: false,
-      error: "Failed to submit claim automatically",
-      details: error.message,
-    });
-  }
+app.post("/mark-claim-submitted", requireAuthenticatedUser, claimMutationRateLimiter, requireClaimId, async (req,res)=>{
+ try { return res.status(202).json(await betaService.recordReport(req.authUser.id,req.body.claim_id,"receipt",String(req.body.operator_reference || "Submission reported by customer"))); }
+ catch(error){return res.status(error.status||503).json({success:false,error:error.status?error.message:"Your report could not be saved."});}
 });
 
-app.post("/update-claim-reference", requireAuthenticatedUser, claimMutationRateLimiter, requireClaimId, async (req, res) => {
-  try {
-    const { user_id, claim_id, operator_reference } = req.body;
-
-    if (!user_id || !claim_id) {
-      return res.status(400).json({
-        success: false,
-        error: "Missing user_id or claim_id",
-      });
-    }
-
-    const cleanReference = boundedText(operator_reference, {
-      max: 200,
-      allowEmpty: false,
-    });
-
-    if (!cleanReference) {
-      return res.status(400).json({
-        success: false,
-        error: "Operator reference is required and must be 200 characters or fewer.",
-      });
-    }
-
-    const { data: claim, error: claimError } = await withTimeout(
-      supabaseAdmin
-        .from("claims")
-        .select("*")
-        .eq("id", claim_id)
-        .eq("user_id", user_id)
-        .maybeSingle(),
-      10000,
-      "Claim lookup for reference update"
-    );
-
-    if (claimError) {
-      return res.status(500).json({
-        success: false,
-        error: "Failed to look up claim",
-        details: claimError.message,
-      });
-    }
-
-    if (!claim) {
-      return res.status(404).json({
-        success: false,
-        error: "Claim not found",
-      });
-    }
-
-    if (claim.status !== "submitted") {
-      return res.status(400).json({
-        success: false,
-        error: "Operator reference can only be added to submitted claims.",
-        current_status: claim.status,
-      });
-    }
-
-    const { data: updatedClaim, error: updateError } = await withTimeout(
-      supabaseAdmin
-        .from("claims")
-        .update({
-          operator_reference: cleanReference,
-        })
-        .eq("id", claim_id)
-        .eq("user_id", user_id)
-        .select("*")
-        .maybeSingle(),
-      10000,
-      "Operator reference update"
-    );
-
-    if (updateError) {
-      return res.status(500).json({
-        success: false,
-        error: "Failed to update claim reference",
-        details: updateError.message,
-      });
-    }
-
-    if (!updatedClaim) {
-      return res.status(404).json({
-        success: false,
-        error: "Claim reference could not be updated",
-      });
-    }
-
-    try {
-      await queueAutomationJob({
-        userId: user_id,
-        claimId: claim_id,
-        jobType: "claim_check_outcome",
-      });
-    } catch (automationError) {
-      console.error(
-        "Reference saved, but automation job could not be queued:",
-        automationError
-      );
-    }
-
-    return res.json({
-      success: true,
-      message: "Operator claim reference saved.",
-      claim: updatedClaim,
-    });
-  } catch (error) {
-    console.error("Update claim reference error:", error);
-
-    return res.status(500).json({
-      success: false,
-      error: "Failed to update claim reference",
-      details: error.message,
-    });
-  }
+app.post("/update-claim-reference", requireAuthenticatedUser, claimMutationRateLimiter, requireClaimId, async (req,res)=>{
+ try { return res.status(202).json(await betaService.recordReport(req.authUser.id,req.body.claim_id,"receipt",String(req.body.operator_reference || ""))); }
+ catch(error){return res.status(error.status||503).json({success:false,error:error.status?error.message:"Your report could not be saved."});}
 });
 
-app.post("/update-operator-response", requireAuthenticatedUser, claimMutationRateLimiter, requireClaimId, async (req, res) => {
-  try {
-    const { user_id, claim_id, operator_response, outcome_notes } = req.body;
-
-    if (!user_id || !claim_id) {
-      return res.status(400).json({
-        success: false,
-        error: "Missing user_id or claim_id",
-      });
-    }
-
-    const cleanOperatorResponse = boundedText(operator_response, {
-      max: 20000,
-    });
-    const cleanOutcomeNotes = boundedText(outcome_notes, { max: 5000 });
-
-    if (cleanOperatorResponse === null || cleanOutcomeNotes === null) {
-      return res.status(400).json({
-        success: false,
-        error: "Operator response or outcome note is too long.",
-      });
-    }
-
-    if (!cleanOperatorResponse && !cleanOutcomeNotes) {
-      return res.status(400).json({
-        success: false,
-        error: "Please provide an operator response or outcome note.",
-      });
-    }
-
-    const { data: claim, error: claimError } = await withTimeout(
-      supabaseAdmin
-        .from("claims")
-        .select("*")
-        .eq("id", claim_id)
-        .eq("user_id", user_id)
-        .single(),
-      10000,
-      "Operator response claim lookup"
-    );
-
-    if (claimError || !claim) {
-      return res.status(404).json({
-        success: false,
-        error: "Claim not found",
-      });
-    }
-
-    if (claim.status !== "submitted") {
-      return res.status(400).json({
-        success: false,
-        error: "Operator responses can only be added to submitted claims.",
-      });
-    }
-
-    const updatePayload = {};
-
-    if (cleanOperatorResponse) {
-      updatePayload.operator_response = cleanOperatorResponse;
-    }
-
-    if (cleanOutcomeNotes) {
-      updatePayload.outcome_notes = cleanOutcomeNotes;
-    }
-
-    const { data: updatedClaim, error: updateError } = await withTimeout(
-      supabaseAdmin
-        .from("claims")
-        .update(updatePayload)
-        .eq("id", claim_id)
-        .eq("user_id", user_id)
-        .select("*")
-        .single(),
-      10000,
-      "Operator response update"
-    );
-
-    if (updateError) {
-      throw updateError;
-    }
-
-    let automationJob = null;
-
-    try {
-      automationJob = await queueAutomationJob({
-        userId: user_id,
-        claimId: claim_id,
-        jobType: "claim_check_outcome",
-        force: true,
-      });
-    } catch (automationError) {
-      console.error(
-        "Operator response saved, but automation job could not be queued:",
-        automationError
-      );
-
-      automationJob = {
-        skipped: true,
-        reason: "automation_queue_failed",
-        error: automationError.message,
-      };
-    }
-
-    res.json({
-      success: true,
-      message: "Operator response saved.",
-      claim: updatedClaim,
-      automation_job: automationJob,
-    });
-  } catch (error) {
-    console.error("Update operator response error:", error);
-
-    res.status(500).json({
-      success: false,
-      error: "Failed to update operator response",
-      details: error.message,
-    });
-  }
+app.post("/update-operator-response", requireAuthenticatedUser, claimMutationRateLimiter, requireClaimId, async (req,res)=>{
+ try { return res.status(202).json(await betaService.recordReport(req.authUser.id,req.body.claim_id,"correspondence",[req.body.operator_response,req.body.outcome_notes].filter(Boolean).join("\n"))); }
+ catch(error){return res.status(error.status||503).json({success:false,error:error.status?error.message:"Your report could not be saved."});}
 });
 
-app.post("/update-claim-outcome", requireAuthenticatedUser, claimMutationRateLimiter, requireClaimId, async (req, res) => {
-  try {
-    const { user_id, claim_id, outcome } = req.body;
-
-    if (!user_id || !claim_id) {
-      return res.status(400).json({
-        success: false,
-        error: "Missing user_id or claim_id",
-      });
-    }
-
-    if (!outcome || !FINAL_CLAIM_OUTCOMES.includes(outcome)) {
-      return res.status(400).json({
-        success: false,
-        error: "Invalid claim outcome",
-      });
-    }
-
-    const { data: claim, error: claimError } = await withTimeout(
-      supabaseAdmin
-        .from("claims")
-        .select("*")
-        .eq("id", claim_id)
-        .eq("user_id", user_id)
-        .single(),
-      10000,
-      "Manual outcome claim lookup"
-    );
-
-    if (claimError || !claim) {
-      return res.status(404).json({
-        success: false,
-        error: "Claim not found",
-      });
-    }
-
-    if (claim.status !== "submitted") {
-      return res.status(400).json({
-        success: false,
-        error: "Only submitted claims can have an outcome added.",
-      });
-    }
-
-    const { data: updatedClaim, error: updateError } = await withTimeout(
-      supabaseAdmin
-        .from("claims")
-        .update({
-          outcome,
-          outcome_updated_at: new Date().toISOString(),
-        })
-        .eq("id", claim_id)
-        .eq("user_id", user_id)
-        .select("*")
-        .single(),
-      10000,
-      "Manual outcome update"
-    );
-
-    if (updateError) {
-      throw updateError;
-    }
-
-    let notificationResult = null;
-
-    try {
-      notificationResult = await createNotificationForOutcomeChange({
-        userId: user_id,
-        claimId: claim_id,
-        previousOutcome: claim.outcome,
-        newOutcome: outcome,
-      });
-    } catch (notificationError) {
-      console.error(
-        "Manual outcome notification failed, but claim outcome was updated:",
-        notificationError
-      );
-
-      notificationResult = {
-        skipped: true,
-        reason: "notification_failed",
-        error: notificationError.message,
-      };
-    }
-
-    if (outcome === "paid") {
-      try {
-        await queueAutomationJob({
-          userId: user_id,
-          claimId: claim_id,
-          jobType: "claim_check_payment",
-        });
-      } catch (automationError) {
-        console.error(
-          "Outcome updated, but payment automation could not be queued:",
-          automationError
-        );
-      }
-    }
-
-    res.json({
-      success: true,
-      claim: updatedClaim,
-      notification: notificationResult,
-    });
-  } catch (error) {
-    console.error("Update claim outcome error:", error);
-
-    res.status(500).json({
-      success: false,
-      error: "Failed to update claim outcome",
-      details: error.message,
-    });
-  }
+app.post("/update-claim-outcome", requireAuthenticatedUser, claimMutationRateLimiter, requireClaimId, async (req,res)=>{
+ try { return res.status(202).json(await betaService.recordReport(req.authUser.id,req.body.claim_id,"outcome",String(req.body.outcome || ""))); }
+ catch(error){return res.status(error.status||503).json({success:false,error:error.status?error.message:"Your report could not be saved."});}
 });
 
 app.post("/check-claim-outcome", requireAuthenticatedUser, claimMutationRateLimiter, requireClaimId, async (req, res) => {
@@ -6720,14 +6058,25 @@ app.post(
   checkSubmittedClaimsHandler
 );
 
+let activeBackgroundRun=null;
 async function processAutomationJobsHandler(req, res) {
   try {
     const limit = req.body?.limit || req.query?.limit || 20;
 
-    const result = await processAutomationJobs({
-      limit,
-    });
-
+    if(req.body?.background===true) {
+      if(activeBackgroundRun)return res.status(202).json({success:true,accepted:true,run_id:activeBackgroundRun});
+      const {data:run,error}=await supabaseAdmin.from("beta_automation_runs").insert({status:"running"}).select("id").single();
+      if(error)throw error;
+      activeBackgroundRun=run.id;
+      void processAutomationJobs({limit}).then(async result=>{
+        const summary={processed_count:result.processed_count,completed_count:result.completed_count,blocked_count:result.blocked_count,failed_count:result.failed_count};
+        await supabaseAdmin.from("beta_automation_runs").update({status:"completed",completed_at:new Date().toISOString(),summary}).eq("id",run.id);
+      }).catch(async()=>{
+        await supabaseAdmin.from("beta_automation_runs").update({status:"failed",completed_at:new Date().toISOString(),summary:{error:"Automation needs operator review. Check the operations report."}}).eq("id",run.id);
+      }).finally(()=>{activeBackgroundRun=null;});
+      return res.status(202).json({success:true,accepted:true,run_id:run.id});
+    }
+    const result = await processAutomationJobs({limit});
     return res.json(result);
   } catch (error) {
     console.error("Process automation jobs error:", error);
@@ -6896,215 +6245,13 @@ app.post("/payments/webhooks/gocardless", async (req, res) => {
   }
 });
 
-app.post("/update-claim-payment", requireAuthenticatedUser, paymentRateLimiter, requireClaimId, async (req, res) => {
-  try {
-    const {
-      user_id,
-      claim_id,
-      compensation_amount,
-    } = req.body;
-    const fee_percentage = 10;
-    const payment_status = "fee_due";
-
-    if (!user_id || !claim_id) {
-      return res.status(400).json({
-        success: false,
-        error: "Missing user_id or claim_id",
-      });
-    }
-
-    if (compensation_amount === undefined || compensation_amount === null) {
-      return res.status(400).json({
-        success: false,
-        error: "Missing compensation_amount",
-      });
-    }
-
-    const cleanCompensationAmount = Number(compensation_amount);
-    if (
-      !Number.isFinite(cleanCompensationAmount) ||
-      cleanCompensationAmount <= 0 ||
-      cleanCompensationAmount > 100000
-    ) {
-      return res.status(400).json({
-        success: false,
-        error: "compensation_amount must be between 0.01 and 100000.",
-      });
-    }
-
-    const payment = calculateClaimPayment({
-      compensationAmount: compensation_amount,
-      feePercentage: fee_percentage,
-    });
-
-    const { data: claim, error: claimError } = await withTimeout(
-      supabaseAdmin
-        .from("claims")
-        .select("*")
-        .eq("id", claim_id)
-        .eq("user_id", user_id)
-        .maybeSingle(),
-      10000,
-      "Payment claim lookup"
-    );
-
-    if (claimError) {
-      return res.status(500).json({
-        success: false,
-        error: "Failed to look up claim",
-        details: claimError.message,
-      });
-    }
-
-    if (!claim) {
-      return res.status(404).json({
-        success: false,
-        error: "Claim not found",
-      });
-    }
-
-    if (claim.status !== "submitted") {
-      return res.status(400).json({
-        success: false,
-        error: "Payments can only be recorded for submitted claims.",
-        current_status: claim.status,
-      });
-    }
-
-    const now = new Date().toISOString();
-
-    const { data: updatedClaim, error: updateError } = await withTimeout(
-      supabaseAdmin
-        .from("claims")
-        .update({
-          outcome: "paid",
-          outcome_updated_at: claim.outcome_updated_at || now,
-          compensation_amount: payment.compensationAmount,
-          fee_percentage: payment.feePercentage,
-          delai_fee_amount: payment.delaiFeeAmount,
-          user_payout_amount: payment.userPayoutAmount,
-          payment_status,
-          payment_recorded_at: now,
-        })
-        .eq("id", claim_id)
-        .eq("user_id", user_id)
-        .select("*")
-        .maybeSingle(),
-      10000,
-      "Claim payment update"
-    );
-
-    if (updateError) {
-      return res.status(500).json({
-        success: false,
-        error: "Failed to update claim payment",
-        details: updateError.message,
-      });
-    }
-
-    if (!updatedClaim) {
-      return res.status(404).json({
-        success: false,
-        error: "Claim payment could not be updated",
-      });
-    }
-
-    let outcomeNotification = null;
-    let paymentNotification = null;
-    let feeJob = null;
-
-    try {
-      outcomeNotification = await createNotificationForOutcomeChange({
-        userId: user_id,
-        claimId: claim_id,
-        previousOutcome: claim.outcome,
-        newOutcome: "paid",
-      });
-    } catch (notificationError) {
-      console.error(
-        "Payment outcome notification failed, but payment was recorded:",
-        notificationError
-      );
-
-      outcomeNotification = {
-        skipped: true,
-        reason: "notification_failed",
-        error: notificationError.message,
-      };
-    }
-
-    try {
-      paymentNotification = await createClaimNotification({
-        userId: user_id,
-        claimId: claim_id,
-        type: "claim_payment_recorded",
-        title: "Payment recorded",
-        message: `A compensation payment of £${payment.compensationAmount.toFixed(
-          2
-        )} has been recorded. Delai's success fee is £${payment.delaiFeeAmount.toFixed(
-          2
-        )}, and you keep £${payment.userPayoutAmount.toFixed(2)}.`,
-      });
-    } catch (notificationError) {
-      console.error(
-        "Payment notification failed, but payment was recorded:",
-        notificationError
-      );
-
-      paymentNotification = {
-        skipped: true,
-        reason: "notification_failed",
-        error: notificationError.message,
-      };
-    }
-
-    if (payment_status === "fee_due") {
-      try {
-        feeJob = await queueAutomationJob({
-          userId: user_id,
-          claimId: claim_id,
-          jobType: "claim_collect_fee",
-        });
-      } catch (automationError) {
-        console.error(
-          "Payment recorded, but fee collection job could not be queued:",
-          automationError
-        );
-
-        feeJob = {
-          skipped: true,
-          reason: "automation_queue_failed",
-          error: automationError.message,
-        };
-      }
-    }
-
-    return res.json({
-      success: true,
-      message: "Claim payment recorded.",
-      claim: updatedClaim,
-      payment: {
-        compensation_amount: payment.compensationAmount,
-        fee_percentage: payment.feePercentage,
-        delai_fee_amount: payment.delaiFeeAmount,
-        user_payout_amount: payment.userPayoutAmount,
-        payment_status,
-      },
-      notifications: {
-        outcome: outcomeNotification,
-        payment: paymentNotification,
-      },
-      automation_job: feeJob,
-    });
-  } catch (error) {
-    console.error("Update claim payment error:", error);
-
-    return res.status(500).json({
-      success: false,
-      error: "Failed to update claim payment",
-      details: error.message,
-    });
-  }
+app.post("/update-claim-payment", requireAuthenticatedUser, paymentRateLimiter, requireClaimId, async (req,res)=>{
+ const fee_percentage = 10;
+ try {
+  const amount=Number(req.body.compensation_amount);
+  if(!Number.isFinite(amount)||amount<=0||amount>100000)return res.status(400).json({success:false,error:"Enter a valid reported amount."});
+  return res.status(202).json(await betaService.recordReport(req.authUser.id,req.body.claim_id,"payment","Reported compensation GBP "+amount.toFixed(2)+"; agreed fee percentage "+fee_percentage+"; not verified."));
+ } catch(error){return res.status(error.status||503).json({success:false,error:error.status?error.message:"Your report could not be saved."});}
 });
 
 app.post("/early-access", earlyAccessRateLimiter, async (req, res) => {

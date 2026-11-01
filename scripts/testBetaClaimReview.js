@@ -91,6 +91,7 @@ const args={
   approveClaimFinalSubmission,
   revokeClaimFinalSubmissionApproval,
   queueAutomationJob:async(job)=>{ if(f.queueError) throw new Error("fixture queue error"); f.queued.push(job); return {id:"fixture-job"}; },
+  requireSafeBetaSubmission:(_req,_res,next)=>next(),
   requireAuthenticatedUser,
   claimMutationRateLimiter:(_req,_res,next)=>next(),
   requireClaimId,
@@ -101,7 +102,7 @@ new Function(...Object.keys(args),routeSource)(...Object.values(args));
 const workerStart=source.indexOf("async function processClaimSubmitJob(job)");
 const workerEnd=source.indexOf("  try {\n    submissionResult = await submitClaimThroughOperatorAdapter",workerStart);
 assert.ok(workerStart>0 && workerEnd>workerStart);
-const workerArgs={...args,consumeClaimFinalSubmissionApproval,buildSubmissionSnapshotHash,
+const workerArgs={...args,claimLifecycle:()=>"details_saved",betaService:{assertExecution:async()=>true},requireCurrentLease:async()=>true,consumeClaimFinalSubmissionApproval,buildSubmissionSnapshotHash,
   isCancelledService:()=>false,evaluateAndPersistGreaterAngliaDeadline:async()=>({eligible:true}),
   normaliseExactServiceTime:value=>value,isGreaterAngliaName:value=>String(value).toLowerCase().replace(/[^a-z]/g,"")==="greateranglia"};
 const worker=new Function(...Object.keys(workerArgs),source.slice(workerStart,workerEnd)+"return finalSubmitAuthorization;\n}\nreturn processClaimSubmitJob;")(...Object.values(workerArgs));

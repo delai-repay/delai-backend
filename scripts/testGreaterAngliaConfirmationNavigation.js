@@ -129,7 +129,7 @@ function actual(name, deps) {
   return vm.runInNewContext(`(${source.slice(marker.index, end)})`, deps);
 }
 function finalFixture({ enabled = true, gates = [], boundary = {}, count = 1, declarationVerified = true, verifyError = null, clickError = null } = {}) {
-  const context = { finalSubmitEnabled: enabled, customerDeclarationRequired: true, customerDeclarationVerified: declarationVerified, checkpoint: "final_review", steps: [] };
+  const context = { verifyExecutionPermit:async()=>true, finalSubmitEnabled: enabled, customerDeclarationRequired: true, customerDeclarationVerified: declarationVerified, checkpoint: "final_review", steps: [] };
   const calls = { click: 0 };
   const button = { or() { return button; }, count: async () => count, click: async () => {
     calls.click++;
@@ -138,6 +138,7 @@ function finalFixture({ enabled = true, gates = [], boundary = {}, count = 1, de
     if (clickError) throw clickError;
   } };
   const deps = {
+    requireDurableReviewEvidence: async()=>true,
     readGreaterAngliaPortalPage, getFinalSubmissionGateFailures: () => gates,
     inspectFinalSubmitBoundary: async () => ({ finalReviewVisible: true, fraudWarningVisible: true, readyForClick: true, ...boundary }),
     verifyGreaterAngliaCustomerDeclaration: async () => { if (verifyError) throw verifyError; },

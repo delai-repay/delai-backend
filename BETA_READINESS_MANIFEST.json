@@ -1,0 +1,253 @@
+{
+  "project": "delai-backend",
+  "version": "delai-beta-readiness-2026-10-27-v1",
+  "files": [
+    {
+      "target": "package-lock.json",
+      "payload": "patches/beta-readiness/payload/package-lock.json",
+      "before": "b99c6a33ef9c541951732a64b2962e4f46c71f06f56ad3f5d1569fed3d225310",
+      "after": "337f625be0f50d07c6ec3fe3a885b9b8eb40a0e4b681e5f9d7e8d50b5f4eee0d",
+      "binary": false
+    },
+    {
+      "target": "package.json",
+      "payload": "patches/beta-readiness/payload/package.json",
+      "before": "fd283ef2cb68fcaa56ab168a8dcd91af281a57ad6a284a9b8286f0ca4f540bc6",
+      "after": "40fdd80d992632be209c3850d3d14615a9fea21673b0cc9739c8daecfe6f5c77",
+      "binary": false
+    },
+    {
+      "target": "scripts/betaOperationsReport.js",
+      "payload": "patches/beta-readiness/payload/scripts/betaOperationsReport.js",
+      "before": null,
+      "after": "ebb6baa8a8822d6982204b6c5f6adf77e239190fea7395da9a07bdc3f6691bc1",
+      "binary": false
+    },
+    {
+      "target": "scripts/checkBetaReadiness.js",
+      "payload": "patches/beta-readiness/payload/scripts/checkBetaReadiness.js",
+      "before": null,
+      "after": "c30daa1f80bc05ff8a7bec107123d7bbf9dbe001e7802b6e6d721375fe4cd4e4",
+      "binary": false
+    },
+    {
+      "target": "scripts/manageBetaMember.js",
+      "payload": "patches/beta-readiness/payload/scripts/manageBetaMember.js",
+      "before": null,
+      "after": "d9884a7d65b09f3143f6348757d36bf4b67fb0bbca70843bfb16bb8ae08a15b5",
+      "binary": false
+    },
+    {
+      "target": "scripts/runBetaAutomation.js",
+      "payload": "patches/beta-readiness/payload/scripts/runBetaAutomation.js",
+      "before": null,
+      "after": "bcfee714ed8544669a7cdaef79b6c280053335b7ee65d2d02dd05e3c4bf822bb",
+      "binary": false
+    },
+    {
+      "target": "scripts/sql/betaReadinessPreflight.sql",
+      "payload": "patches/beta-readiness/payload/scripts/sql/betaReadinessPreflight.sql",
+      "before": null,
+      "after": "aa25d6b944a56d8ecf911251a969132e62a1d2220ba9c6398bf4051c8ee558b4",
+      "binary": false
+    },
+    {
+      "target": "scripts/testBetaClaimReview.js",
+      "payload": "patches/beta-readiness/payload/scripts/testBetaClaimReview.js",
+      "before": "7652b61d2b736e8e83e68c2056254f7b18b12a30cfda58d3b39b463679af4c93",
+      "after": "a2497def012e6a5057a7115bd2318ed1e576e8fc484bbb62be003426e3711dfd",
+      "binary": false
+    },
+    {
+      "target": "scripts/testBetaPolicy.js",
+      "payload": "patches/beta-readiness/payload/scripts/testBetaPolicy.js",
+      "before": null,
+      "after": "59002e06b736cfcf42ff67958f9a94d7c2e83c1260f5fbdd6d1f0ffee89a5fda",
+      "binary": false
+    },
+    {
+      "target": "scripts/testBetaReadinessDatabase.js",
+      "payload": "patches/beta-readiness/payload/scripts/testBetaReadinessDatabase.js",
+      "before": null,
+      "after": "16bc0031db0f2e12cb1cc6249907a6b5fb7ffb16c5a31efec7114e0e78a219b4",
+      "binary": false
+    },
+    {
+      "target": "scripts/testBetaService.js",
+      "payload": "patches/beta-readiness/payload/scripts/testBetaService.js",
+      "before": null,
+      "after": "c005d480d7689a6ba23d1d94f3daf5dbbbed800f3e12b197d67ac9dbeecb2eba",
+      "binary": false
+    },
+    {
+      "target": "scripts/testBetaWorker.js",
+      "payload": "patches/beta-readiness/payload/scripts/testBetaWorker.js",
+      "before": null,
+      "after": "dc98aace103f94252ba9cc17013c8cd8f0dcabbd57f29f478908daf576002b45",
+      "binary": false
+    },
+    {
+      "target": "scripts/testGreaterAngliaConfirmationBrowser.js",
+      "payload": "patches/beta-readiness/payload/scripts/testGreaterAngliaConfirmationBrowser.js",
+      "before": "55c5b85ed93c101fea4a9aab77defeec6fe7050cda98f3e2bba21ecb000ad6ec",
+      "after": "12f4680991f169d4e312368f6a674cd45cbd3c9865b9c55ed5698f86f20c8aea",
+      "binary": false
+    },
+    {
+      "target": "scripts/testGreaterAngliaConfirmationNavigation.js",
+      "payload": "patches/beta-readiness/payload/scripts/testGreaterAngliaConfirmationNavigation.js",
+      "before": "f293cf5ae0b6d4ff1499364ada3309471c051e9326e4f9edec6e71bb3efd7375",
+      "after": "4eefd30fb5c71ea7870cd3c2fe5f13801b80ed1a9e43e455dc189cc8ac86b3d7",
+      "binary": false
+    },
+    {
+      "target": "scripts/testGreaterAngliaHumanVerification.js",
+      "payload": "patches/beta-readiness/payload/scripts/testGreaterAngliaHumanVerification.js",
+      "before": "75c04ed253f1ad535fce59fab67a23ad3e6d4a71ab5c92199f6b1bbcd3e3bc17",
+      "after": "a856411494964781555092707cef68cb21d6012d74dbe0eb72202b84ce6687a4",
+      "binary": false
+    },
+    {
+      "target": "scripts/testGreaterAngliaHumanVerificationBrowser.js",
+      "payload": "patches/beta-readiness/payload/scripts/testGreaterAngliaHumanVerificationBrowser.js",
+      "before": "76ae3f04ccfab4b5dad531155350ca0813ab8e360ab2675702c542168226707c",
+      "after": "bad00b5d591c585fb1f0d076fb2e78625c4cb904f8216a70526e826a76374533",
+      "binary": false
+    },
+    {
+      "target": "src/automation/leaseRunner.js",
+      "payload": "patches/beta-readiness/payload/src/automation/leaseRunner.js",
+      "before": null,
+      "after": "40d5b20b60ac23008d3135302344a028e4119de52ac6f8245eb095073bd82c32",
+      "binary": false
+    },
+    {
+      "target": "src/beta/betaService.js",
+      "payload": "patches/beta-readiness/payload/src/beta/betaService.js",
+      "before": null,
+      "after": "0eaac1e781898a150e169c75fff1949d9e251fb3f62bc51f1aa3dcd87820320a",
+      "binary": false
+    },
+    {
+      "target": "src/claims/claimEvidence.js",
+      "payload": "patches/beta-readiness/payload/src/claims/claimEvidence.js",
+      "before": null,
+      "after": "d38d37bc144c46b41b01beb976bb01b05b740f9a1b639e450b8e7332277930b1",
+      "binary": false
+    },
+    {
+      "target": "src/operators/connectorCapabilities.js",
+      "payload": "patches/beta-readiness/payload/src/operators/connectorCapabilities.js",
+      "before": null,
+      "after": "97fd1b6ff8f08a1d5fcd41741723b7122cc325bd9b322ee9e9a8f035288cfcce",
+      "binary": false
+    },
+    {
+      "target": "src/operators/greaterAngliaOperatorAdapter.js",
+      "payload": "patches/beta-readiness/payload/src/operators/greaterAngliaOperatorAdapter.js",
+      "before": "5f13b5cf758a0214272785eeaa87007320e70beefde8bb7de58606ec85c9dfa3",
+      "after": "34ce2857912b058e46074086092fe1cca40b7b7398aa17187b5fdbe6e8ff5769",
+      "binary": false
+    },
+    {
+      "target": "src/operators/greaterAngliaPlaywrightExecutor.js",
+      "payload": "patches/beta-readiness/payload/src/operators/greaterAngliaPlaywrightExecutor.js",
+      "before": "9ea2b2094a2882b976d5a4ed9b380d98383f8f0aa7bbd4a9dee7e119218f52ed",
+      "after": "3c4b45826e26b1534cea2465b9d82504851ef26c0f228cf9174741639623b4c8",
+      "binary": false
+    },
+    {
+      "target": "src/operators/privateRunEvidence.js",
+      "payload": "patches/beta-readiness/payload/src/operators/privateRunEvidence.js",
+      "before": null,
+      "after": "06539e5c7767ee980752ebdbdc498370c2ce0284c7da9fa94a73ff278f54d2bd",
+      "binary": false
+    },
+    {
+      "target": "src/payments/feeLedgerService.js",
+      "payload": "patches/beta-readiness/payload/src/payments/feeLedgerService.js",
+      "before": "93b6b9e18757adeb0dea6216d8ddee8dd84f6405d93a8934a354c9b6560d5704",
+      "after": "ef6fa956148da139d9a9fa8f39bbad0051c925176a7a825e84b4c71eb23fba0d",
+      "binary": false
+    },
+    {
+      "target": "src/payments/paymentAutomation.js",
+      "payload": "patches/beta-readiness/payload/src/payments/paymentAutomation.js",
+      "before": "6de02a10af2b86c8e993ff4a2ec989d3a9bd94e3ebb9aed3a5bc661d35082dfe",
+      "after": "4cb00d7bbaf4b3dc31eccd9e67f373358f05a74fa717c4286c97e854cd2efafc",
+      "binary": false
+    },
+    {
+      "target": "src/server.js",
+      "payload": "patches/beta-readiness/payload/src/server.js",
+      "before": "67bcc0c54ceb8e81e156b0913acb4412a8b6f64f79209a649dbc74281ebe9e07",
+      "after": "abcd1cc585f3c457cc0c85f96ef32cd3a5cd221534d4f8c7a7286ef16d22da91",
+      "binary": false
+    },
+    {
+      "target": "src/shared/betaPolicy.js",
+      "payload": "patches/beta-readiness/payload/src/shared/betaPolicy.js",
+      "before": null,
+      "after": "413db1d9532b53af79c446bd1041c60ef73769c357c9b60ec9ce78a745d69a9a",
+      "binary": false
+    },
+    {
+      "target": "supabase/migrations/20261027_beta_readiness.sql",
+      "payload": "patches/beta-readiness/payload/supabase/migrations/20261027_beta_readiness.sql",
+      "before": null,
+      "after": "38c20cb6f93bac868345d336e9d5df2c59dd85ef888fa4f6d945ccbfad3cc409",
+      "binary": false
+    }
+  ],
+  "guards": [
+    {
+      "target": "src/operators/greaterAngliaConfirmationNavigation.js",
+      "hash": "6c21d0716bbb7fdbaaf842a93e8e92906123fbfe4922e2cc03e239ee49d28a9f"
+    },
+    {
+      "target": "src/operators/submissionApprovalService.js",
+      "hash": "b6b90a05ba9bc26b95b6cc0982b23815bade50bb12a5382676505fe8bfc5cad7"
+    },
+    {
+      "target": "src/operators/submissionSnapshot.js",
+      "hash": "3eae464c4901adfe34df1f9ac6dc5b1ce1a5a9ca88400e18e7bc75c62f0b2096"
+    },
+    {
+      "target": "src/operators/claimFinalReview.js",
+      "hash": "1c5d1610b93d895e7880c7b04e376aac5d169b982cc872145c6d9574bdb56090"
+    },
+    {
+      "target": "src/operators/greaterAngliaAddressVerification.js",
+      "hash": "3b813ccf10e5aaf5196f554628a3bf9301b67ec4e1b65b760d0cd48087b807ed"
+    },
+    {
+      "target": "src/payments/paymentCrypto.js",
+      "hash": "c79b08e3f19a02d00890371fd3496a4abae6670a6a7c7239b2388cbd8d8de09c"
+    },
+    {
+      "target": "src/security/httpSecurity.js",
+      "hash": "91ae678bde4d670d9057ba949843a4d2e4ab89b1d1c9689f2f48f7a84faeef7b"
+    },
+    {
+      "target": "src/delays/nationalRailDarwinClient.js"
+    },
+    {
+      "target": "src/notifications/confirmationTokenService.js"
+    },
+    {
+      "target": "src/notifications/resendEmailClient.js"
+    },
+    {
+      "target": "src/notifications/pilotEmailPolicy.js"
+    },
+    {
+      "target": "scripts/testRelease2CCommuteMonitoring.js"
+    },
+    {
+      "target": "scripts/testRelease2DConfirmationEmail.js"
+    },
+    {
+      "target": "scripts/testRelease2D1PilotEmail.js"
+    }
+  ]
+}

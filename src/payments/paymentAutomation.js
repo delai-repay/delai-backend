@@ -1,3 +1,4 @@
+import { requireVerifiedClaimPayment } from "../claims/claimEvidence.js";
 import { createHash } from "node:crypto";
 import { supabaseAdmin } from "../lib/supabaseAdmin.js";
 import {
@@ -455,6 +456,9 @@ async function refreshDirectDebitStatus(userId) {
 }
 
 async function collectFeeForClaim(claim) {
+  if (!await requireVerifiedClaimPayment(supabaseAdmin,claim)) {
+    return {success:true,blocked:true,code:"payment_evidence_required",message:"No success fee can be collected until compensation is independently verified."};
+  }
   const transaction = await findOrAccrueClaimFee(claim);
   const alreadyCollected = ["confirmed", "paid_out"].includes(
     transaction.status
@@ -490,6 +494,8 @@ async function collectFeeForClaim(claim) {
   }
 
   const profile = await getPaymentProfileRecord(claim.user_id);
+  if (!profile?.fee_terms_accepted_at) return {success:true,blocked:true,code:"fee_terms_required",message:"The agreed success-fee terms must be accepted before collection."};
+
 
   if (!profile?.gocardless_mandate_id) {
     return {
@@ -569,6 +575,10 @@ async function collectFeeForClaim(claim) {
 
   const nextAttempt = Number(batch.attempts || 0) + 1;
   const idempotencyKey = stableKey(`${batch.id}:attempt:${nextAttempt}`, "fee-batch");
+  const batchEvidence = await supabaseAdmin.rpc("beta_fee_batch_verified",{p_batch_id:batch.id});
+  if (batchEvidence.error || batchEvidence.data !== true) {
+    return {success:true,blocked:true,code:"batch_payment_evidence_required",message:"An accumulated fee entry needs reconciliation. No Direct Debit payment was created."};
+  }
   const payment = await createFeePayment({
     mandateId: profile.gocardless_mandate_id,
     amountPence: batch.amount_pence,

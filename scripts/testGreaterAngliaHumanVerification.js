@@ -16,10 +16,11 @@ async function test(name, run) {
   catch (error) { throw new Error(name, { cause: error }); }
 }
 function fixture({ captcha = {}, enabled = true, attempted = false, lateCaptcha = false, gates = [] } = {}) {
-  const context = { finalSubmitEnabled: enabled, checkpoint: "final_review", steps: [], customerDeclarationRequired: true, customerDeclarationVerified: true };
+  const context = { verifyExecutionPermit:async()=>true, finalSubmitEnabled: enabled, checkpoint: "final_review", steps: [], customerDeclarationRequired: true, customerDeclarationVerified: true };
   if (attempted) Object.assign(context, { finalSubmitAttempted: true, finalSubmitOutcome: "unknown", checkpoint: "final_submit_attempted" });
   const calls = { click: 0, boundary: 0, declaration: 0, address: 0 };
   const deps = {
+    requireDurableReviewEvidence: async()=>true,
     readGreaterAngliaPortalPage,
     setCheckpoint: (ctx, checkpoint) => { ctx.checkpoint = checkpoint; },
     addStep: (ctx, name, details) => ctx.steps.push({ name, ...details }),
@@ -154,7 +155,8 @@ for (const result of [human, { blocker_code: "final_submit_result_uncertain", ru
   await test(`actual worker returns and stores the correct hold: ${result.blocker_code}`, async () => {
     const writes = [], filters = [];
     const query = { update(values) { writes.push(values); return this; }, eq(key, value) { filters.push([key, value]); return this; }, then(resolve, reject) { return Promise.resolve({ error: null }).then(resolve, reject); } };
-    const deps = { submissionResult: result, claim: { id: "claim-a", user_id: "owner-a" }, attemptedAt: "2026-10-27T11:35:14Z", operatorSubmissionAudit: {},
+    const deps = {
+    requireDurableReviewEvidence: async()=>true, submissionResult: result, claim: { id: "claim-a", user_id: "owner-a" }, attemptedAt: "2026-10-27T11:35:14Z", operatorSubmissionAudit: {},
       submissionContext: args.submissionContext, detectedDelay: {}, withTimeout: async promise => await promise,
       supabaseAdmin: { from(table) { assert.equal(table, "claims"); return query; } }, buildOperatorIntegrationPendingCopy: copy };
     const response = await vm.runInNewContext(`(async () => { ${blockedBranch} })()`, deps);

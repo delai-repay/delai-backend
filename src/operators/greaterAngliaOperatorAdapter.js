@@ -216,6 +216,7 @@ class GreaterAngliaOperatorAdapter extends BaseOperatorAdapter {
       portalSubmissionPlan,
       mappedSubmission,
       finalSubmitEnabled,
+      verifyExecutionPermit: finalSubmitAuthorization?.verifyExecutionPermit,
     });
 
     if (executorResult.submitted) {

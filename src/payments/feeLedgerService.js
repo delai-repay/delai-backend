@@ -1,3 +1,4 @@
+import { requireVerifiedClaimPayment } from "../claims/claimEvidence.js";
 import { supabaseAdmin } from "../lib/supabaseAdmin.js";
 import {
   FEE_RATE_PERCENTAGE,
@@ -7,6 +8,7 @@ import {
 } from "./feePolicy.js";
 
 async function findOrAccrueClaimFee(claim) {
+  if (!await requireVerifiedClaimPayment(supabaseAdmin,claim)) { throw new Error("Verified compensation evidence is required before fee accrual."); }
   const { data: existing, error: existingError } = await supabaseAdmin
     .from("fee_transactions")
     .select("*")
@@ -14,7 +16,12 @@ async function findOrAccrueClaimFee(claim) {
     .maybeSingle();
 
   if (existingError) throw existingError;
-  if (existing) return existing;
+  if (existing) {
+    if (existing.user_id !== claim.user_id || poundsToPence(existing.compensation_amount)!==poundsToPence(claim.compensation_amount) || existing.fee_percentage != 10 || existing.fee_amount_pence!==Math.round(poundsToPence(claim.compensation_amount)*0.1)) {
+      const error=new Error("An existing fee entry needs reconciliation before collection.");error.code="fee_entry_reconciliation_required";throw error;
+    }
+    return existing;
+  }
 
   const compensationAmountPence = poundsToPence(claim.compensation_amount);
   const feeAmountPence = Math.round(
@@ -121,6 +128,11 @@ async function getFeeLedgerSummary(userId, { limit = 50 } = {}) {
   if (totalError) throw totalError;
 
   const totals = Array.isArray(totalRows) ? totalRows[0] || {} : totalRows || {};
+  const verification=await supabaseAdmin.rpc("beta_fee_entry_status",{p_user_id:userId});
+  if(verification.error)throw new Error("Fee verification status is temporarily unavailable.");
+  const verifiedIds=new Set((verification.data||[]).filter(v=>v.verified).map(v=>v.id));
+  const verificationRequired=(verification.data||[]).filter(v=>!v.verified).length;
+  const safeEntries=(entries||[]).map(e=>verifiedIds.has(e.id)||["confirmed","paid_out"].includes(e.status)?e:{...e,status:"verification_required"});
   const outstandingPence = Number(totals.outstanding_pence || 0);
   const inCollectionPence = Number(totals.in_collection_pence || 0);
   const collectedPence = Number(totals.collected_pence || 0);
@@ -138,7 +150,8 @@ async function getFeeLedgerSummary(userId, { limit = 50 } = {}) {
     in_collection: penceToPounds(inCollectionPence),
     collected_pence: collectedPence,
     collected: penceToPounds(collectedPence),
-    entries: entries || [],
+    entries: safeEntries,
+    verification_required_count: verificationRequired,
     collection_batches: batches || [],
   };
 }
