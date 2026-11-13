@@ -6,7 +6,7 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "dev": "nodemon src/server.js",
+    "dev": "node --watch src/server.js",
     "test:release1": "node scripts/testRelease1SecurityFeeLedger.js",
     "test:release2a": "node scripts/testRelease2AClaimApproval.js",
     "test:release2b": "node scripts/testRelease2BClaimDeadline.js",
@@ -32,7 +32,6 @@
     "playwright": "^1.61.1"
   },
   "devDependencies": {
-    "nodemon": "^3.1.10",
     "@electric-sql/pglite": "0.5.12"
   }
 }

@@ -4,3 +4,5 @@ src/.env
 .env.local
 .env.*.local
 operator-run-artifacts/
+
+/node_modules/
