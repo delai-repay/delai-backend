@@ -4533,13 +4533,15 @@ app.get("/pending-delay-confirmations", requireAuthenticatedUser, claimMutationR
           candidate.passenger_confirmation_status,
         confirmation_notified_at: candidate.confirmation_notified_at,
         copy: buildDelayConfirmationCopy(candidate),
+        confirmation: betaService.confirmationState(candidate),
       })
     );
 
+    const actionableConfirmations = confirmations.filter(candidate => candidate.confirmation.actionable);
     return res.json({
       success: true,
-      count: confirmations.length,
-      confirmations,
+      count: actionableConfirmations.length,
+      confirmations: actionableConfirmations,
     });
   } catch (error) {
     console.error("Pending delay confirmations error:", error);
@@ -4600,6 +4602,16 @@ async function handleDelayConfirmationResponse(req, res) {
     }
 
     if (responseValue === "yes") {
+      // Recheck fresh owner-scoped data before confirming or queuing work.
+      // The existing cancelled/abandoned handler retains its separate route.
+      if (detectedDelay.passenger_confirmation_status !== "confirmed" && !isCancelledService(detectedDelay.service_status)) {
+        const confirmation = betaService.confirmationState(detectedDelay, {
+          requireCandidateRank: false, allowRejected: true,
+        });
+        if (!confirmation.actionable) {
+          return res.status(409).json({ success: false, code: confirmation.reason, error: confirmation.message });
+        }
+      }
       if (detectedDelay.passenger_confirmation_status === "rejected") {
         // A passenger may correct an accidental No before any competing service
         // has been confirmed. This remains safe because the sibling check below

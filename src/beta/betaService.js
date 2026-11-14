@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { AUTHORITY_VERSION,BETA_POLICY_VERSION,UUID,buildAccountReadiness,clean,operatorKey,validateTicketInput,station,claimLifecycle,verifiedMoneyTotals } from '../shared/betaPolicy.js';
 import { getConnectorCapabilities } from '../operators/connectorCapabilities.js';
 import { authenticateOperatorEvent,parseOperatorEvent } from '../claims/claimEvidence.js';
+import { journeyConfirmationState } from './journeyConfirmationPolicy.js';
 
 export const AUTHORITY_ACKNOWLEDGEMENT = 'I authorise Delai to prepare eligible claims for journeys I actually travel, and to submit them only through an available approved route within my chosen permission. I understand the 10% success fee after verified compensation and can withdraw future claim permission.';
 const PUBLIC_CLAIM_FIELDS = ['id','detected_delay_id','status','submission_status','submission_source','submitted_at','operator_reference','outcome','outcome_updated_at','payment_status','decision_status','compensation_payment_status','payment_verified_at','payment_evidence_id','compensation_amount','delai_fee_amount','user_payout_amount','submission_deadline_date','created_at'];
@@ -37,6 +38,7 @@ export function pendingJourneyCandidates(rows) {
 }
 function betaError(message,status=400){const e=new Error(message);e.status=status;return e;}
 export function createBetaService({supabase,getPaymentProfileSummary=async()=>null,getAllOperators=()=>[],queueAutomationJob=async()=>{},env=process.env,now=()=>new Date()}) {
+ function confirmationState(row,options={}) { return journeyConfirmationState(row,{...options,now:now()}); }
  async function one(table,userId,key='user_id') {
   const {data,error}=await supabase.from(table).select('*').eq(key,userId).maybeSingle();
   if(error)throw betaError('The beta data update is required or this information is temporarily unavailable.',503);
@@ -85,18 +87,19 @@ export function createBetaService({supabase,getPaymentProfileSummary=async()=>nu
   });
  }
  async function overview(userId) {
-  const [profile,ticket,commute,authority,member,monitoring,payment,claimResult,delayResult] = await Promise.all([
+  const [profile,ticket,commute,authority,member,monitoring,payment,claimResult,delayResult,confirmedResult] = await Promise.all([
    one('profiles',userId,'id'),one('season_tickets',userId),one('commutes',userId),one('beta_authorities',userId),one('beta_members',userId),one('beta_monitoring_health',userId),
    getPaymentProfileSummary(userId),supabase.from('claims').select('*,detected_delays(*)').eq('user_id',userId).order('created_at',{ascending:false}).limit(100),
-   supabase.from('detected_delays').select('id,origin_station,destination_station,operator,delay_date,service_date,scheduled_departure_time,delay_minutes,passenger_confirmation_status,status,commute_id,direction,candidate_rank').eq('user_id',userId).order('created_at',{ascending:false}).limit(20),
+   supabase.from('detected_delays').select('id,origin_station,destination_station,operator,delay_date,service_date,scheduled_departure_time,delay_minutes,passenger_confirmation_status,status,commute_id,direction,candidate_rank,service_status').eq('user_id',userId).eq('passenger_confirmation_status','pending').order('created_at',{ascending:false}).limit(20),
+   supabase.from('detected_delays').select('commute_id,service_date,direction,passenger_confirmation_status').eq('user_id',userId).eq('passenger_confirmation_status','confirmed').limit(1000),
   ]);
-  if(claimResult.error||delayResult.error)throw betaError('Your claims or journeys could not be refreshed. Please try again.',503);
+  if(claimResult.error||delayResult.error||confirmedResult.error)throw betaError('Your claims or journeys could not be refreshed. Please try again.',503);
   const key=operatorKey(ticket?.operator||commute?.operator||'greater_anglia');
   const capability=getConnectorCapabilities(key), scope=scopeFor(ticket,commute);
   const checkedAuthority=authority && authority.scope_hash===scope.hash ? authority : authority?{...authority,status:'scope_changed'}:null;
   return {version:BETA_POLICY_VERSION,checked_at:now().toISOString(),profile,ticket,commute,authority:checkedAuthority,member,payment,
    capability,readiness:buildAccountReadiness({profile,ticket,commute,authority:checkedAuthority,capability,monitoring,payment,member,now:now()}),
-   claims:(claimResult.data||[]).map(safeClaim),delays:pendingJourneyCandidates(delayResult.data||[]),totals:verifiedMoneyTotals(claimResult.data||[]),
+   claims:(claimResult.data||[]).map(safeClaim),delays:pendingJourneyCandidates([...(delayResult.data||[]),...(confirmedResult.data||[])]).map(row=>({...row,confirmation:confirmationState(row)})),totals:verifiedMoneyTotals(claimResult.data||[]),
    authority_acknowledgement:AUTHORITY_ACKNOWLEDGEMENT};
  }
  async function saveProfile(userId,input) {
@@ -259,7 +262,7 @@ export function createBetaService({supabase,getPaymentProfileSummary=async()=>nu
   await queueAutomationJob({userId:claim.user_id,claimId:claim.id,jobType:event.event_type==='paid'?'claim_check_payment':'claim_check_outcome'});
   return data;
  }
- return {one,ownClaim,activeMember,currentScope,assertExecution,eligibleMonitoringCommutes,overview,saveProfile,notifications,markNotification,claimDetail,saveTicket,saveCommute,setAuthority,revokeAuthority,requestAccountAction,exportAccount,waitlist,recordMonitoring,ownerEvidence,receiveOperatorEvent,recordReport,recordSubmitIntent,uploadTicketProof};
+ return {one,ownClaim,activeMember,currentScope,assertExecution,eligibleMonitoringCommutes,confirmationState,overview,saveProfile,notifications,markNotification,claimDetail,saveTicket,saveCommute,setAuthority,revokeAuthority,requestAccountAction,exportAccount,waitlist,recordMonitoring,ownerEvidence,receiveOperatorEvent,recordReport,recordSubmitIntent,uploadTicketProof};
 }
 export function installBetaRoutes(app,{service,requireAuthenticatedUser,requireAutomationSecret,rateLimit,earlyLimit,getAllOperators=()=>[]}) {
  const wrap=fn=>async(req,res)=>{try {res.setHeader('Cache-Control','no-store');await fn(req,res);}catch(e){res.status(e.status||503).json({success:false,error:e.status?e.message:'This service is temporarily unavailable. Please try again.'});}};
