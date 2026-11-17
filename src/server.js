@@ -1,6 +1,8 @@
 import express from "express";
 import * as crypto from "node:crypto";
 import { createBetaService, installBetaRoutes } from "./beta/betaService.js";
+import { checkCancellationResponse } from "./beta/cancellationConfirmation.js";
+import { CANCELLATION_COPY } from "./shared/cancellationConfirmation.js";
 import { claimLifecycle, hasVerifiedPayment } from "./shared/betaPolicy.js";
 import { verifiedOutcome, requireVerifiedClaimPayment } from "./claims/claimEvidence.js";
 import { runFencedJob, requestCurrentJobReschedule, requireCurrentLease } from "./automation/leaseRunner.js";
@@ -4567,7 +4569,7 @@ async function handleDelayConfirmationResponse(req, res) {
       rawResponse
     )
       ? "yes"
-      : ["no", "false", "0", "rejected"].includes(rawResponse)
+      : ["no", "false", "0", "rejected", "other_service", "not_my_journey"].includes(rawResponse)
         ? "no"
         : null;
 
@@ -4599,6 +4601,22 @@ async function handleDelayConfirmationResponse(req, res) {
         success: false,
         error: "Detected delayed service not found.",
       });
+    }
+
+    const cancellationAnswer = await checkCancellationResponse({
+      userId, row: detectedDelay, response: rawResponse,
+      acknowledged: req.body?.abandonment_acknowledged,
+      activeMember: id => betaService.activeMember(id),
+      confirmationState: (row, options) => betaService.confirmationState(row, options),
+    });
+    if (cancellationAnswer?.repeated) {
+      // A successful previous response is immutable through this action. If the
+      // abandoned case creation previously failed, the existing router can repair
+      // it without changing the passenger's answer or using the delay adapter.
+      if (rawResponse === 'abandoned' && cancellationAnswer.repairAllowed) await ensureCancelledAbandonedCompensationCase(detectedDelay);
+      return res.json({success: true, response: rawResponse, already_saved: true, message:
+        rawResponse === 'abandoned' ? CANCELLATION_COPY.abandonedSaved :
+        rawResponse === 'other_service' ? CANCELLATION_COPY.otherServiceSaved : CANCELLATION_COPY.notMyJourneySaved});
     }
 
     if (responseValue === "yes") {
@@ -4685,9 +4703,7 @@ async function handleDelayConfirmationResponse(req, res) {
         detectedDelay.service_status
       );
 
-      const { data: confirmedDelay, error: confirmationError } =
-        await withTimeout(
-          supabaseAdmin
+      let confirmationQuery = supabaseAdmin
             .from("detected_delays")
             .update({
               passenger_confirmation_status: "confirmed",
@@ -4700,7 +4716,11 @@ async function handleDelayConfirmationResponse(req, res) {
               updated_at: now,
             })
             .eq("id", detectedDelay.id)
-            .eq("user_id", userId)
+            .eq("user_id", userId);
+      if (cancellationAnswer) confirmationQuery = confirmationQuery.eq("passenger_confirmation_status", "pending");
+      const { data: confirmedDelay, error: confirmationError } =
+        await withTimeout(
+          confirmationQuery
             .select("*")
             .single(),
           10000,
@@ -4708,6 +4728,7 @@ async function handleDelayConfirmationResponse(req, res) {
         );
 
       if (confirmationError) {
+        if (cancellationAnswer && confirmationError.code === 'PGRST116') return res.status(409).json({success:false,error:'This journey changed while saving. Refresh Home before answering again.'});
         throw confirmationError;
       }
 
@@ -4730,7 +4751,7 @@ async function handleDelayConfirmationResponse(req, res) {
       return res.json({
         success: true,
         response: cancelledJourney ? "abandoned" : "yes",
-        message: cancelledJourney
+        message: cancellationAnswer ? CANCELLATION_COPY.abandonedSaved : cancelledJourney
           ? "Passenger confirmed the cancelled journey was abandoned. Delai has routed it to the correct compensation workflow without creating a normal Delay Repay submission."
           : "Passenger confirmed the exact delayed service. Delai claim automation has been queued.",
         detected_delay: finalDetectedDelay,
@@ -4756,18 +4777,25 @@ async function handleDelayConfirmationResponse(req, res) {
 
     const now = new Date().toISOString();
 
-    const { data: rejectedDelay, error: rejectionError } = await withTimeout(
-      supabaseAdmin
+    let rejectionQuery = supabaseAdmin
         .from("detected_delays")
         .update({
           passenger_confirmation_status: "rejected",
           passenger_rejected_at: now,
           passenger_confirmed_at: null,
           status: "rejected_by_passenger",
+          ...(cancellationAnswer ? {
+            journey_outcome: cancellationAnswer.outcome,
+            journey_outcome_confirmed_at: now,
+            compensation_route: rawResponse === 'other_service' ? 'manual_review' : null,
+          } : {}),
           updated_at: now,
         })
         .eq("id", detectedDelay.id)
-        .eq("user_id", userId)
+        .eq("user_id", userId);
+    if (cancellationAnswer) rejectionQuery = rejectionQuery.eq("passenger_confirmation_status", "pending");
+    const { data: rejectedDelay, error: rejectionError } = await withTimeout(
+      rejectionQuery
         .select("*")
         .single(),
       10000,
@@ -4775,6 +4803,7 @@ async function handleDelayConfirmationResponse(req, res) {
     );
 
     if (rejectionError) {
+      if (cancellationAnswer && rejectionError.code === 'PGRST116') return res.status(409).json({success:false,error:'This journey changed while saving. Refresh Home before answering again.'});
       throw rejectionError;
     }
 
@@ -4794,8 +4823,8 @@ async function handleDelayConfirmationResponse(req, res) {
 
     return res.json({
       success: true,
-      response: "no",
-      message: nextCandidateResult.candidate
+      response: cancellationAnswer ? rawResponse : "no",
+      message: cancellationAnswer ? (rawResponse === 'other_service' ? CANCELLATION_COPY.otherServiceSaved : CANCELLATION_COPY.notMyJourneySaved) : nextCandidateResult.candidate
         ? "Passenger rejected this service. Delai has moved to the next qualifying delayed train in the commute window."
         : "Passenger rejected this service. There are no more qualifying delayed trains to ask about in this commute window.",
       detected_delay: rejectedDelay,
@@ -4806,8 +4835,9 @@ async function handleDelayConfirmationResponse(req, res) {
   } catch (error) {
     console.error("Respond delay confirmation error:", error);
 
-    return res.status(500).json({
+    return res.status(error.status || 500).json({
       success: false,
+      ...(error.code && error.status ? {code:error.code} : {}),
       error: error.message,
     });
   }

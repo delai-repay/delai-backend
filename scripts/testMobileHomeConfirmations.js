@@ -3,6 +3,8 @@ import {readFile} from 'node:fs/promises';
 import vm from 'node:vm';
 import {journeyConfirmationState} from '../src/beta/journeyConfirmationPolicy.js';
 import {createBetaService} from '../src/beta/betaService.js';
+import {checkCancellationResponse} from '../src/beta/cancellationConfirmation.js';
+import {CANCELLATION_COPY} from '../src/shared/cancellationConfirmation.js';
 
 const OWNER='11111111-1111-4111-8111-111111111111';
 const OTHER='22222222-2222-4222-8222-222222222222';
@@ -32,7 +34,7 @@ await test('an explicit valid legacy response does not require a newly added ran
 await test('a recorded rejection can use the existing correction route',()=>assert.equal(state({...valid,passenger_confirmation_status:'rejected'},{allowRejected:true}).actionable,true));
 await test('already answered records are closed',()=>assert.equal(state({...valid,passenger_confirmation_status:'confirmed'}).actionable,false));
 await test('an unsupported operator is held',()=>assert.equal(state({...valid,operator:'Other'}).actionable,false));
-await test('a cancelled service is not labelled as ordinary travel',()=>assert.equal(state({...valid,service_status:'cancelled'}).reason,'confirmation_service_review'));
+await test('a cancelled service has its own outcome question, not an ordinary travel action',()=>{const decision=state({...valid,service_status:'cancelled'});assert.equal(decision.state,'cancellation');assert.equal(decision.outcomeActionable,true);assert.equal(decision.actionable,false);});
 await test('unsupported station pairs are held',()=>assert.equal(state({...valid,destination_station:'Unknown'}).actionable,false));
 await test('invalid calendar dates are held',()=>assert.equal(state({...valid,service_date:'2026-02-30'}).actionable,false));
 
@@ -74,7 +76,7 @@ assert(begin>=0&&end>begin);
 async function respond(row,{owner=OWNER,response='yes'}={}){
  const writes=[],queued=[],lookups=[];let payload,status=200;
  const supabaseAdmin={from(table){let filters=[],change=null;const query={select(){return query;},eq(key,value){filters.push([key,value]);return query;},update(value){change=value;return query;},async maybeSingle(){lookups.push(filters);return {data:filters.every(([key,value])=>row[key]===value)?row:null,error:null};},async single(){writes.push({table,change});return {data:{...row,...change},error:null};}};return query;}};
- const context={supabaseAdmin,withTimeout:async value=>await value,betaService:{confirmationState:(candidate,options)=>state(candidate,options)},
+ const context={supabaseAdmin,withTimeout:async value=>await value,betaService:{confirmationState:(candidate,options)=>state(candidate,options)},checkCancellationResponse,CANCELLATION_COPY,
   isCancelledService:value=>value==='cancelled',findConfirmedDelayForGroup:async()=>null,
   normaliseExactServiceTime:value=>typeof value==='string'?value.slice(0,5):null,
   resolveDelayConfirmationNotification:async()=>0,closeSiblingCandidatesAfterConfirmation:async()=>[],

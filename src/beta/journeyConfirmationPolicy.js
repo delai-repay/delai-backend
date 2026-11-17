@@ -1,5 +1,6 @@
 import { evaluateGreaterAngliaClaimDeadline } from '../claims/claimDeadlinePolicy.js';
 import { UUID, station } from '../shared/betaPolicy.js';
+import { isCancelledService } from '../delays/journeyDisruptionRouting.js';
 
 export const JOURNEY_CONFIRMATION_VERSION = 'journey-confirmation-2026-11-13-v1';
 
@@ -55,6 +56,9 @@ export function journeyConfirmationState(row = {}, {
   if (!UUID.test(row.id || '') || !UUID.test(row.commute_id || '') ||
       !['outbound', 'return'].includes(row.direction) || !from || !to || from.crs === to.crs ||
       !time || (requireCandidateRank && !validRank)) return result;
+  if (isCancelledService(row.service_status)) {
+    return {...done('cancellation', 'confirmation_cancelled_outcome', 'Confirm what happened to your whole journey after the cancellation.'), outcomeActionable: true};
+  }
   if (/cancel|abandon/i.test(String(row.service_status || ''))) {
     return done('checking', 'confirmation_service_review', 'This disrupted service needs a journey review.');
   }
