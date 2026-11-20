@@ -54,6 +54,14 @@ export function hasVerifiedPayment(claim = {}) {
     UUID.test(claim.payment_evidence_id || "") && Number.isFinite(Date.parse(claim.payment_verified_at || "")) &&
     moneyToPence(claim.compensation_amount) !== null;
 }
+// A presentation hint for the existing route. It does not establish eligibility
+// or assign a deadline to a cancellation/refund case.
+export function cancellationCaseKind(claim = {}) {
+  if (claim.claim_type === 'cancellation_refund' || claim.compensation_route === 'unused_ticket_refund' || claim.submission_status === 'awaiting_retailer_refund_adapter') return 'refund';
+  if (claim.claim_type === 'cancellation_compensation' || claim.compensation_route === 'season_ticket_cancelled_journey' ||
+      ['awaiting_cancellation_adapter','cancellation_adapter_ready','cancellation_form_draft_ready','cancellation_executor_blocked'].includes(claim.submission_status)) return 'compensation';
+  return null;
+}
 export function claimLifecycle(claim = {}) {
   const status = claim.submission_status || "";
   const source = claim.submission_source || "";
@@ -70,9 +78,12 @@ export function claimLifecycle(claim = {}) {
   if (claim.decision_status === "approved" || claim.compensation_payment_status === "pending") return "payment_pending";
   if (claim.outcome === "paid" || claim.compensation_amount) return "payment_unverified";
   if (claim.status === "submitted" || status === "submitted") return claim.operator_reference ? "submitted" : "submission_uncertain";
+  const cancellationKind = cancellationCaseKind(claim);
+  if (cancellationKind && (claim.submitted_at || claim.operator_reference)) return 'submission_uncertain';
   if (source === "greater_anglia_playwright_human_verification_required") return "operator_human_verification_required";
   if (status === "processing") return "processing";
   if (status === "approved_for_submission") return "approval_pending";
+  if (cancellationKind && status !== 'awaiting_information') return cancellationKind === 'refund' ? 'retailer_refund_review' : 'cancellation_review';
   if (["awaiting_operator_integration","blocked"].includes(status)) {
     if (source === "greater_anglia_playwright_executor_safety_locked") return "review_ready";
     return source === "greater_anglia_playwright_executor_error" ? "submission_paused" : "operator_pending";

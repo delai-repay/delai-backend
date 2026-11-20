@@ -6,7 +6,7 @@ import { authenticateOperatorEvent,parseOperatorEvent } from '../claims/claimEvi
 import { journeyConfirmationState } from './journeyConfirmationPolicy.js';
 
 export const AUTHORITY_ACKNOWLEDGEMENT = 'I authorise Delai to prepare eligible claims for journeys I actually travel, and to submit them only through an available approved route within my chosen permission. I understand the 10% success fee after verified compensation and can withdraw future claim permission.';
-const PUBLIC_CLAIM_FIELDS = ['id','detected_delay_id','status','submission_status','submission_source','submitted_at','operator_reference','outcome','outcome_updated_at','payment_status','decision_status','compensation_payment_status','payment_verified_at','payment_evidence_id','compensation_amount','delai_fee_amount','user_payout_amount','submission_deadline_date','created_at'];
+const PUBLIC_CLAIM_FIELDS = ['id','detected_delay_id','claim_type','compensation_route','journey_outcome','status','submission_status','submission_source','submitted_at','operator_reference','outcome','outcome_updated_at','payment_status','decision_status','compensation_payment_status','payment_verified_at','payment_evidence_id','compensation_amount','delai_fee_amount','user_payout_amount','submission_deadline_date','created_at'];
 const uncertainReasons = [
  'Greater Anglia may have received this claim. Check the operator receipt before another attempt.',
  'Greater Anglia submission may have completed, but no operator reference number could be detected. Manual review is required.',
@@ -14,6 +14,7 @@ const uncertainReasons = [
 export function safeClaim(claim) {
  const result=Object.fromEntries(PUBLIC_CLAIM_FIELDS.map(k=>[k,claim[k]??null]));
  if(uncertainReasons.includes(claim.submission_error))result.submission_error=claim.submission_error;
+ if(claim.receipt_status==='uncertain')result.receipt_status='uncertain';
  result.lifecycle=claimLifecycle(claim);
  const d=claim.detected_delays;
  if(d)result.detected_delays={id:d.id,origin_station:d.origin_station,destination_station:d.destination_station,delay_date:d.delay_date||d.service_date,service_date:d.service_date,scheduled_departure_time:d.scheduled_departure_time,delay_minutes:d.delay_minutes,operator:d.operator};
