@@ -1,6 +1,7 @@
 import express from "express";
 import * as crypto from "node:crypto";
 import { createBetaService, installBetaRoutes } from "./beta/betaService.js";
+import { isPassengerPreparationOnly, isNewPassengerDraft } from "./beta/passengerClaimPreparation.js"; // delai-passenger-preparation-only-v1
 import { checkCancellationResponse } from "./beta/cancellationConfirmation.js";
 import { CANCELLATION_COPY } from "./shared/cancellationConfirmation.js";
 import { claimLifecycle, hasVerifiedPayment } from "./shared/betaPolicy.js";
@@ -1665,6 +1666,9 @@ async function ensureClaimForDetectedDelay(detectedDelay) {
   let jobType = "claim_prepare";
 
   if (claim.status === "prepared" || claim.status === "ready_to_submit") {
+    if (isPassengerPreparationOnly(process.env, claim, detectedDelay)) {
+      return { claim, automationJob: null, passengerPreparationOnly: true };
+    }
     jobType = "claim_submit";
   }
 
@@ -1830,10 +1834,10 @@ async function ensureCancelledAbandonedCompensationCase(detectedDelay) {
 }
 
 async function processClaimPrepareJob(job) {
-  const { data: currentClaim, error: currentClaimError } = await withTimeout(
+  const { data: linkedClaim, error: currentClaimError } = await withTimeout(
     supabaseAdmin
       .from("claims")
-      .select("*")
+      .select("*,detected_delays(id,user_id,operator,service_status,origin_station,destination_station,compensation_route,passenger_confirmation_status)")
       .eq("id", job.claim_id)
       .eq("user_id", job.user_id)
       .maybeSingle(),
@@ -1845,12 +1849,14 @@ async function processClaimPrepareJob(job) {
     throw currentClaimError;
   }
 
-  if (!currentClaim) {
+  if (!linkedClaim) {
     return {
       success: true,
       message: "Claim no longer exists.",
     };
   }
+
+  const { detected_delays: preparationDelay, ...currentClaim } = linkedClaim;
 
   if (currentClaim.status === "submitted") {
     const outcomeJob = await queueAutomationJob({
@@ -1866,6 +1872,11 @@ async function processClaimPrepareJob(job) {
     };
   }
 
+  const passengerPreparationOnly = isPassengerPreparationOnly(process.env, currentClaim, preparationDelay);
+  if (passengerPreparationOnly && !["prepared", "ready_to_submit"].includes(currentClaim.status) && !isNewPassengerDraft(currentClaim, preparationDelay)) {
+    return { success: true, blocked: true, code: "passenger_preparation_review_required", message: "This claim needs review before preparation can continue.", claim: currentClaim };
+  }
+
   let preparedClaim = currentClaim;
 
   if (
@@ -1876,6 +1887,10 @@ async function processClaimPrepareJob(job) {
       userId: currentClaim.user_id,
       claimId: currentClaim.id,
     });
+  }
+
+  if (passengerPreparationOnly) {
+    return { success: true, message: "Claim prepared for passenger review.", claim: preparedClaim };
   }
 
   const submitJob = await queueAutomationJob({
@@ -2234,6 +2249,10 @@ async function processClaimSubmitJob(job) {
         "The cancellation route must be corrected before automation can continue.",
       claim,
     };
+  }
+
+  if (isPassengerPreparationOnly(process.env, claim, detectedDelay)) {
+    return { success: true, blocked: true, code: "passenger_preparation_only", message: "Delai submission is paused for this journey. No new attempt was made.", claim };
   }
 
   const deadlineStatus = await evaluateAndPersistGreaterAngliaDeadline({
@@ -4753,7 +4772,9 @@ async function handleDelayConfirmationResponse(req, res) {
         response: cancelledJourney ? "abandoned" : "yes",
         message: cancellationAnswer ? CANCELLATION_COPY.abandonedSaved : cancelledJourney
           ? "Passenger confirmed the cancelled journey was abandoned. Delai has routed it to the correct compensation workflow without creating a normal Delay Repay submission."
-          : "Passenger confirmed the exact delayed service. Delai claim automation has been queued.",
+          : claimAutomation.passengerPreparationOnly
+            ? "Passenger confirmation is saved. This claim stays with the passenger review workflow."
+            : "Passenger confirmed the exact delayed service. Delai claim automation has been queued.",
         detected_delay: finalDetectedDelay,
         resolved_notifications: resolvedNotifications,
         closed_sibling_candidates: closedSiblingCandidates,
@@ -4763,7 +4784,9 @@ async function handleDelayConfirmationResponse(req, res) {
           claimAutomation.route?.compensationRoute || "delay_repay",
         next_step: cancelledJourney
           ? "The ordinary Delay Repay adapter is blocked for this case. Connect the cancellation compensation adapter before automatic submission."
-          : "Process the queued automation job to prepare the confirmed claim.",
+          : claimAutomation.passengerPreparationOnly
+            ? "Check the saved claim in Delai."
+            : "Process the queued automation job to prepare the confirmed claim.",
       });
     }
 
@@ -5351,6 +5374,15 @@ app.post("/submit-claim-with-delai", requireAuthenticatedUser, requireSafeBetaSu
         customer_status: "exact_service_required",
         error: "An exact scheduled departure time is required before this claim can be submitted.",
       });
+    }
+
+    if (isPassengerPreparationOnly(process.env, claim, detectedDelay)) {
+      const alreadyPrepared = ["prepared", "ready_to_submit"].includes(claim.status);
+      if (!alreadyPrepared && !isNewPassengerDraft(claim, detectedDelay)) {
+        return res.status(409).json({ success: false, ready: false, error: "This claim needs review before preparation can continue." });
+      }
+      const reviewClaim = alreadyPrepared ? claim : await prepareClaimRecord({ userId: user_id, claimId: claim_id });
+      return res.json({ success: true, ready: true, submitted: false, message: "Claim details saved for review. No new submission was attempted.", claim: buildSafeClaimResponse(reviewClaim), claim_status: reviewClaim.status, submission_status: reviewClaim.submission_status });
     }
 
     const submissionContext = await loadClaimSubmissionContext({

@@ -5,6 +5,7 @@ import { buildSubmissionSnapshotHash } from "../src/operators/submissionSnapshot
 import { createClaimFinalReviewHandlers, FINAL_SUBMISSION_ACKNOWLEDGEMENT } from "../src/operators/claimFinalReview.js";
 import { approveClaimFinalSubmission, revokeClaimFinalSubmissionApproval, consumeClaimFinalSubmissionApproval } from "../src/operators/submissionApprovalService.js";
 import { requireClaimId } from "../src/security/httpSecurity.js";
+import { isPassengerPreparationOnly } from "../src/beta/passengerClaimPreparation.js"; // delai-passenger-preparation-only-v1
 
 const CLAIM="11111111-1111-4111-8111-111111111111", OWNER="22222222-2222-4222-8222-222222222222", OTHER="33333333-3333-4333-8333-333333333333", DELAY="44444444-4444-4444-8444-444444444444";
 const NOW = new Date("2026-10-23T12:00:00Z");
@@ -102,7 +103,7 @@ new Function(...Object.keys(args),routeSource)(...Object.values(args));
 const workerStart=source.indexOf("async function processClaimSubmitJob(job)");
 const workerEnd=source.indexOf("  try {\n    submissionResult = await submitClaimThroughOperatorAdapter",workerStart);
 assert.ok(workerStart>0 && workerEnd>workerStart);
-const workerArgs={...args,claimLifecycle:()=>"details_saved",betaService:{assertExecution:async()=>true},requireCurrentLease:async()=>true,consumeClaimFinalSubmissionApproval,buildSubmissionSnapshotHash,
+const workerArgs={...args,isPassengerPreparationOnly,process:{env:{GREATER_ANGLIA_FINAL_SUBMIT_ENABLED:"true"}},claimLifecycle:()=>"details_saved",betaService:{assertExecution:async()=>true},requireCurrentLease:async()=>true,consumeClaimFinalSubmissionApproval,buildSubmissionSnapshotHash,
   isCancelledService:()=>false,evaluateAndPersistGreaterAngliaDeadline:async()=>({eligible:true}),
   normaliseExactServiceTime:value=>value,isGreaterAngliaName:value=>String(value).toLowerCase().replace(/[^a-z]/g,"")==="greateranglia"};
 const worker=new Function(...Object.keys(workerArgs),source.slice(workerStart,workerEnd)+"return finalSubmitAuthorization;\n}\nreturn processClaimSubmitJob;")(...Object.values(workerArgs));
