@@ -1,4 +1,5 @@
 import { evaluateGreaterAngliaClaimDeadline } from '../claims/claimDeadlinePolicy.js';
+import { DARWIN_BOARD_SOURCE } from '../delays/nationalRailDarwinClient.js';
 import { clean, isoDay, moneyToPence, operatorKey, station, UUID } from '../shared/betaPolicy.js';
 
 const lockNames = [
@@ -55,6 +56,10 @@ function journeyForHandoff(claim, userId, now) {
       (delay.compensation_route && delay.compensation_route !== 'delay_repay') ||
       delay.passenger_confirmation_status !== 'confirmed' || !clean(delay.service_identifier) ||
       !Number.isInteger(delay.delay_minutes) || delay.delay_minutes < 15) return null;
+
+  // The previous source label covers both actuals and forecasts. Old rows cannot
+  // prove which one was used, even if an arrival time is already stored.
+  if (delay.source === DARWIN_BOARD_SOURCE) return null;
 
   const origin = station(delay.origin_station);
   const destination = station(delay.destination_station);

@@ -1,6 +1,9 @@
 const DEFAULT_BASE_URL =
   "https://api1.raildata.org.uk/1010-live-departure-board-dep1_2/LDBWS";
 
+export const DARWIN_BOARD_SOURCE = "national_rail_darwin_ldbws";
+export const DARWIN_ACTUAL_ARRIVAL_SOURCE = "national_rail_darwin_ldbws_actual_arrival";
+
 const PILOT_STATION_CODES = new Map([
   ["hatfield peverel", "HAP"],
   ["london liverpool street", "LST"],
@@ -83,7 +86,8 @@ export function normaliseDarwinBoard({
     const scheduledDeparture = clockTime(service?.std);
     const destination = findCallingPoint(service, destinationCrs);
     const scheduledArrival = clockTime(destination?.st);
-    const actualArrival = clockTime(destination?.at) || clockTime(destination?.et);
+    // An estimate can drive travel information, but cannot prove a delay for a claim.
+    const actualArrival = clockTime(destination?.at);
     const cancelled = Boolean(
       service?.isCancelled || service?.filterLocationCancelled || destination?.isCancelled
     );
@@ -111,7 +115,7 @@ export function normaliseDarwinBoard({
               destination?.delayReason ||
               ""
           ).trim() || null,
-        source: "national_rail_darwin_ldbws",
+        source: cancelled ? DARWIN_BOARD_SOURCE : DARWIN_ACTUAL_ARRIVAL_SOURCE,
       },
     ];
   });

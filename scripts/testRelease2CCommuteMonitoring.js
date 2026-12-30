@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
   createNationalRailDarwinClient,
+  DARWIN_ACTUAL_ARRIVAL_SOURCE,
+  DARWIN_BOARD_SOURCE,
   normaliseDarwinBoard,
   resolveCommuteCrs,
 } from "../src/delays/nationalRailDarwinClient.js";
@@ -30,7 +32,15 @@ const services = normaliseDarwinBoard({
         operator: "Greater Anglia",
         delayReason: "A signalling fault",
         subsequentCallingPoints: [
-          { callingPoint: [{ crs: "LST", st: "08:30", et: "08:47" }] },
+          { callingPoint: [{ crs: "LST", st: "08:30", at: "08:47" }] },
+        ],
+      },
+      {
+        serviceID: "forecast-must-not-trigger-a-claim",
+        std: "07:54",
+        operator: "Greater Anglia",
+        subsequentCallingPoints: [
+          { callingPoint: [{ crs: "LST", st: "08:34", et: "09:25" }] },
         ],
       },
       {
@@ -49,13 +59,27 @@ const services = normaliseDarwinBoard({
         cancelReason: "Train crew unavailable",
         subsequentCallingPoints: [],
       },
+      {
+        serviceID: "actual-after-midnight",
+        std: "23:30",
+        operator: "Greater Anglia",
+        subsequentCallingPoints: [
+          { callingPoint: [{ crs: "LST", st: "23:55", at: "00:11" }] },
+        ],
+      },
     ],
   },
 });
-assert.equal(services.length, 2);
+assert.deepEqual(services.map(service => service.service_identifier), [
+  "darwin-service-1", "darwin-cancelled", "actual-after-midnight",
+]);
 assert.equal(services[0].delay_minutes, 17);
 assert.equal(services[0].actual_arrival_time, "08:47");
+assert.equal(services[0].source, DARWIN_ACTUAL_ARRIVAL_SOURCE);
 assert.equal(services[1].service_status, "cancelled");
+assert.equal(services[1].delay_minutes, null);
+assert.equal(services[1].source, DARWIN_BOARD_SOURCE);
+assert.equal(services[2].delay_minutes, 16);
 
 const disabled = createNationalRailDarwinClient({ env: {}, fetchImpl: () => assert.fail() });
 assert.equal((await disabled.getServices({})).status, "disabled");

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import express from 'express';
 import { createBetaService, installBetaRoutes } from '../src/beta/betaService.js';
+import { DARWIN_ACTUAL_ARRIVAL_SOURCE, DARWIN_BOARD_SOURCE } from '../src/delays/nationalRailDarwinClient.js';
 
 const owner = '11111111-1111-4111-8111-111111111111';
 const other = '22222222-2222-4222-8222-222222222222';
@@ -11,7 +12,8 @@ function fixture() {
   const delay = { id: delayId, user_id: owner, service_date: '2027-01-04', delay_date: '2027-01-04',
     operator: 'Greater Anglia', origin_station: 'London Liverpool Street', destination_station: 'Hatfield Peverel',
     scheduled_departure_time: '18:42:00', delay_minutes: 18, service_status: 'delayed',
-    service_identifier: 'fixture-exact-service', passenger_confirmation_status: 'confirmed', actual_arrival_time: '19:23' };
+    service_identifier: 'fixture-exact-service', passenger_confirmation_status: 'confirmed',
+    scheduled_arrival_time: '19:05', actual_arrival_time: '19:23', source: DARWIN_ACTUAL_ARRIVAL_SOURCE };
   const claim = { id: claimId, user_id: owner, detected_delay_id: delayId, detected_delays: delay,
     status: 'prepared', submission_status: 'not_started', claim_type: 'delay_repay', payment_status: 'not_paid',
     decision_status: 'unknown', compensation_payment_status: 'unverified', prepared_summary: 'Must not expose 999999999.' };
@@ -65,6 +67,7 @@ const block = [
   ['unconfirmed passenger', x => x.delay.passenger_confirmation_status = 'pending'],
   ['no exact departure', x => x.delay.scheduled_departure_time = 'Evening'],
   ['no exact service', x => x.delay.service_identifier = null],
+  ['legacy Darwin arrival could be a forecast', x => x.delay.source = DARWIN_BOARD_SOURCE],
   ['not a pilot station', x => x.delay.origin_station = 'Shenfield'],
   ['unknown operator', x => x.delay.operator = null],
   ['cancelled service', x => x.delay.service_status = 'cancelled'],
