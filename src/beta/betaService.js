@@ -1,4 +1,5 @@
 import express from "express";
+import { getPassengerClaimHandoff, isPassengerClaimHandoffMode } from './passengerClaimHandoff.js'; // delai-passenger-handoff-v1
 import { createHash, randomUUID } from 'node:crypto';
 import { AUTHORITY_VERSION,BETA_POLICY_VERSION,UUID,buildAccountReadiness,clean,operatorKey,validateTicketInput,station,claimLifecycle,verifiedMoneyTotals } from '../shared/betaPolicy.js';
 import { getConnectorCapabilities } from '../operators/connectorCapabilities.js';
@@ -137,7 +138,8 @@ export function createBetaService({supabase,getPaymentProfileSummary=async()=>nu
    supabase.from('operator_submission_attempts').select('id,started_at,screenshots').eq('claim_id',id).eq('user_id',userId).order('started_at',{ascending:false}).limit(5),
   ]);
   if(events.error||reports.error||attempts.error)throw betaError('Your claim history could not be refreshed.',503);
-  return {claim:safeClaim(claim),events:events.data||[],reports:reports.data||[],attempts:(attempts.data||[]).map(a=>({id:a.id,started_at:a.started_at,evidence:(a.screenshots||[]).map((shot,index)=>({index,available:shot.storage?.bucket==='operator-evidence',label:/final|confirmation/.test(shot.name)?'Review screenshot':/error/.test(shot.name)?'Attempt screenshot':'Preparation screenshot'}))}))};
+  const passengerHandoff=await getPassengerClaimHandoff({supabase,env,claim,userId,history:[events.data,reports.data,attempts.data],activeMember,now:now()});
+  return {...(isPassengerClaimHandoffMode(env,claim)?{passenger_handoff_mode:true}:{}),...(passengerHandoff?{passenger_handoff:passengerHandoff}:{}),claim:safeClaim(claim),events:events.data||[],reports:reports.data||[],attempts:(attempts.data||[]).map(a=>({id:a.id,started_at:a.started_at,evidence:(a.screenshots||[]).map((shot,index)=>({index,available:shot.storage?.bucket==='operator-evidence',label:/final|confirmation/.test(shot.name)?'Review screenshot':/error/.test(shot.name)?'Attempt screenshot':'Preparation screenshot'}))}))};
  }
  async function saveTicket(userId,input) {
   await activeMember(userId);
