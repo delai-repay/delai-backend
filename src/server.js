@@ -58,6 +58,7 @@ import {
   createNationalRailDarwinClient,
   resolveCommuteCrs,
 } from "./delays/nationalRailDarwinClient.js";
+import { HSP_ACTUAL_ARRIVAL_SOURCE } from "./delays/nationalRailHspClient.js";
 import {
   createConfirmationToken,
   hashIncomingConfirmationToken,
@@ -1837,7 +1838,7 @@ async function processClaimPrepareJob(job) {
   const { data: linkedClaim, error: currentClaimError } = await withTimeout(
     supabaseAdmin
       .from("claims")
-      .select("*,detected_delays(id,user_id,operator,service_status,origin_station,destination_station,compensation_route,passenger_confirmation_status)")
+      .select("*,detected_delays(id,user_id,operator,service_status,origin_station,destination_station,compensation_route,passenger_confirmation_status,source)")
       .eq("id", job.claim_id)
       .eq("user_id", job.user_id)
       .maybeSingle(),
@@ -2227,6 +2228,10 @@ async function processClaimSubmitJob(job) {
     throw new Error("Linked detected delay not found for submission.");
   }
 
+  if (isPassengerPreparationOnly(process.env, claim, detectedDelay)) {
+    return { success: true, blocked: true, code: "passenger_preparation_only", message: "Delai submission is paused for this journey. No new attempt was made.", claim };
+  }
+
   if (claim.claim_type === "cancellation_compensation") {
     return processCancellationCompensationSubmitJob({
       claim,
@@ -2249,10 +2254,6 @@ async function processClaimSubmitJob(job) {
         "The cancellation route must be corrected before automation can continue.",
       claim,
     };
-  }
-
-  if (isPassengerPreparationOnly(process.env, claim, detectedDelay)) {
-    return { success: true, blocked: true, code: "passenger_preparation_only", message: "Delai submission is paused for this journey. No new attempt was made.", claim };
   }
 
   const deadlineStatus = await evaluateAndPersistGreaterAngliaDeadline({
@@ -3995,7 +3996,7 @@ async function handleDetectDelays(req, res) {
       .map((service) => normaliseExactServiceCandidate(service, todayDate))
       .filter(
         (service) =>
-          service.serviceDate &&
+          service.source !== HSP_ACTUAL_ARRIVAL_SOURCE && service.serviceDate &&
           service.originStation &&
           service.destinationStation &&
           service.scheduledDepartureTime &&

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { isPassengerPreparationOnly, isNewPassengerDraft } from '../src/beta/passengerClaimPreparation.js';
 import { claimLifecycle } from '../src/shared/betaPolicy.js';
 import { isCancelledService } from '../src/delays/journeyDisruptionRouting.js';
+import { HSP_ACTUAL_ARRIVAL_SOURCE } from '../src/delays/nationalRailHspClient.js';
 
 const src = fs.readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
 const delay = { id: 'journey-fixture', user_id: 'passenger-fixture', operator: 'Greater Anglia', service_status: 'delayed',
@@ -25,9 +26,10 @@ function section(start, end) {
 }
 function fixture(claim, opts = {}) {
   const calls = { queued: [], prepared: 0, mutations: 0, submitChecks: 0 };
+  const journey = { ...delay, ...opts.delay };
   const data = (table, columns) => table === 'claims'
-    ? (claim && columns.startsWith('*,detected_delays') ? { ...claim, detected_delays: delay } : claim)
-    : table === 'detected_delays' ? delay : null;
+    ? (claim && columns.startsWith('*,detected_delays') ? { ...claim, detected_delays: columns.includes(',source)') ? journey : { ...journey, source: undefined } } : claim)
+    : table === 'detected_delays' ? journey : null;
   const supabaseAdmin = { from(table) {
     let inserted, columns = '*';
     const q = {
@@ -62,7 +64,7 @@ function fixture(claim, opts = {}) {
     return { status, body };
   };
   return { calls, manual,
-    confirm: () => run('ensureClaimForDetectedDelay', '\nasync function ensureCancelledAbandonedCompensationCase(', delay),
+    confirm: () => run('ensureClaimForDetectedDelay', '\nasync function ensureCancelledAbandonedCompensationCase(', journey),
     prepare: () => run('processClaimPrepareJob', '\nasync function processCancellationCompensationSubmitJob(', job),
     submit: () => run('processClaimSubmitJob', '\nasync function queueAutomationJob(', job),
   };
@@ -73,6 +75,19 @@ await test('pilot scope uses both directions and stays independent of review vis
   assert.equal(isPassengerPreparationOnly({ BETA_PASSENGER_HANDOFF_ENABLED: 'true' }, draft, {
     ...delay, origin_station: delay.destination_station, destination_station: delay.origin_station,
   }), true);
+});
+await test('HSP preparation and submission workers keep the claim in passenger review even if global switches change', async () => {
+  const options = { delay: { source: HSP_ACTUAL_ARRIVAL_SOURCE }, env: {
+    ENABLE_GREATER_ANGLIA_LIVE_SUBMISSION: 'true', GREATER_ANGLIA_FINAL_SUBMIT_ENABLED: 'true', PAYMENTS_FEE_COLLECTION_ENABLED: 'true',
+  } };
+  const preparedFixture = fixture(draft, options);
+  assert.equal((await preparedFixture.prepare()).claim.status, 'prepared');
+  assert.equal(preparedFixture.calls.queued.length, 0);
+  const sendFixture = fixture(prepared, options);
+  assert.equal((await sendFixture.submit()).code, 'passenger_preparation_only');
+  assert.equal(sendFixture.calls.submitChecks + sendFixture.calls.mutations, 0);
+  assert.equal((await sendFixture.confirm()).passengerPreparationOnly, true);
+  assert.equal(sendFixture.calls.queued.length, 0);
 });
 await test('cancellations, other routes and operators leave this workflow alone', () => {
   assert.equal(isPassengerPreparationOnly({}, draft, { ...delay, service_status: 'cancelled' }), false);

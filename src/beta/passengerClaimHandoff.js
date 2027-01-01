@@ -1,5 +1,6 @@
 import { evaluateGreaterAngliaClaimDeadline } from '../claims/claimDeadlinePolicy.js';
 import { DARWIN_BOARD_SOURCE } from '../delays/nationalRailDarwinClient.js';
+import { HSP_ACTUAL_ARRIVAL_SOURCE, isHspPilotDelayEvidence } from '../delays/nationalRailHspClient.js';
 import { clean, isoDay, moneyToPence, operatorKey, station, UUID } from '../shared/betaPolicy.js';
 
 const lockNames = [
@@ -60,6 +61,7 @@ function journeyForHandoff(claim, userId, now) {
   // The previous source label covers both actuals and forecasts. Old rows cannot
   // prove which one was used, even if an arrival time is already stored.
   if (delay.source === DARWIN_BOARD_SOURCE) return null;
+  if (delay.source === HSP_ACTUAL_ARRIVAL_SOURCE && !isHspPilotDelayEvidence(delay)) return null;
 
   const origin = station(delay.origin_station);
   const destination = station(delay.destination_station);

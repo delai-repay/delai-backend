@@ -1,9 +1,12 @@
 import { isPassengerClaimHandoffMode } from './passengerClaimHandoff.js';
+import { HSP_ACTUAL_ARRIVAL_SOURCE } from '../delays/nationalRailHspClient.js';
 import { station } from '../shared/betaPolicy.js';
 
 export function isPassengerPreparationOnly(env, claim, delay) {
-  if (!claim?.user_id || !claim.detected_delay_id || delay?.user_id !== claim.user_id || delay.id !== claim.detected_delay_id ||
-      (claim.compensation_route && claim.compensation_route !== 'delay_repay') ||
+  if (!claim?.user_id || !claim.detected_delay_id || delay?.user_id !== claim.user_id || delay.id !== claim.detected_delay_id) return false;
+  // Rows from the supervised historical pilot stay preparation-only if global switches change later.
+  if (delay.source === HSP_ACTUAL_ARRIVAL_SOURCE) return true;
+  if ((claim.compensation_route && claim.compensation_route !== 'delay_repay') ||
       (delay.compensation_route && delay.compensation_route !== 'delay_repay')) return false;
   const from = station(delay.origin_station)?.crs;
   const to = station(delay.destination_station)?.crs;

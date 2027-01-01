@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import { createBetaService, installBetaRoutes } from '../src/beta/betaService.js';
 import { DARWIN_ACTUAL_ARRIVAL_SOURCE, DARWIN_BOARD_SOURCE } from '../src/delays/nationalRailDarwinClient.js';
+import { HSP_ACTUAL_ARRIVAL_SOURCE } from '../src/delays/nationalRailHspClient.js';
 
 const owner = '11111111-1111-4111-8111-111111111111';
 const other = '22222222-2222-4222-8222-222222222222';
@@ -57,6 +58,12 @@ assert.deepEqual(response.passenger_handoff, expected);
 assert.equal(response.claim.submission_status, 'not_started');
 assert.equal(JSON.stringify(response).includes('999999999'), false);
 assert.equal(Object.hasOwn(response.passenger_handoff.journey, 'delay_minutes'), false);
+
+const hsp=fixture();
+Object.assign(hsp.delay,{source:HSP_ACTUAL_ARRIVAL_SOURCE,service_identifier:'hsp:202701041234567'});
+assert.deepEqual((await hsp.read()).passenger_handoff,expected);
+hsp.delay.actual_arrival_time='19:15';
+assert.equal((await hsp.read()).passenger_handoff,undefined,'HSP arrival and claimed delay must agree');
 
 const block = [
   ['flag disabled', x => delete x.env.BETA_PASSENGER_HANDOFF_ENABLED],
